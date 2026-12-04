@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install your own Tally</title>
+<meta name="description" content="Make your own private copy of Tally, a household money app, on free services. Step by step, with your progress saved.">
+<!--
+  The install page for Tally (bug #34). Published by .github/workflows/publish-public-copy.yml as
+  docs/index.html of the public repo, and served by GitHub Pages. Plain HTML: nothing to build, and
+  nothing leaves the browser except the links the person clicks. Progress (ticked steps, the app's
+  name, the setup key and the app's address) is kept in this browser's localStorage.
+-->
+<style>
+  :root { --accent:#0f766e; --accent-soft:#ccfbf1; --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --bg:#f4f5f7; --surface:#fff; --warn:#a16207; --warn-soft:#fef9c3; --pos:#15803d; }
+  * { box-sizing: border-box; }
+  body { margin:0; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color:var(--ink); background:var(--bg); }
+  main { max-width: 720px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 28px; margin: 8px 0 4px; letter-spacing: -0.02em; }
+  h2 { font-size: 17px; margin: 0; }
+  p { margin: 8px 0; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 16px 18px; margin: 12px 0; }
+  .need { display:grid; gap:6px; padding-left: 20px; margin: 8px 0 0; }
+  .bar { height: 8px; border-radius: 99px; background: var(--line); overflow:hidden; margin: 12px 0 4px; }
+  .bar > div { height:100%; background: var(--accent); width:0; transition: width .3s; }
+  .step { display:flex; gap:12px; }
+  .num { flex: 0 0 32px; height: 32px; border-radius: 99px; display:grid; place-items:center; background: var(--bg); font-weight: 700; font-size: 14px; }
+  .done .num { background: var(--pos); color: #fff; }
+  .step-body { flex: 1; min-width: 0; }
+  .meta { display:flex; flex-wrap:wrap; gap:8px; align-items:center; font-size: 13px; color: var(--muted); margin-top: 2px; }
+  .pill { border-radius: 99px; padding: 1px 8px; font-weight: 600; font-size: 12px; background: var(--bg); color: var(--muted); }
+  .done .pill { background: #dcfce7; color: var(--pos); }
+  .wait { background: var(--warn-soft); color: var(--warn); }
+  .row { display:flex; flex-wrap:wrap; gap:8px; margin-top: 10px; }
+  a.btn, button { display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height: 44px; padding: 8px 16px; border-radius: 12px; font: inherit; font-size: 15px; font-weight: 600; cursor:pointer; text-decoration:none; border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
+  a.btn.primary, button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.ghost { border-color: transparent; color: var(--muted); font-weight: 500; }
+  input { width: 100%; min-height: 44px; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--bg); font: inherit; }
+  input.mono { font-family: ui-monospace, Menlo, monospace; font-size: 14px; }
+  label { font-weight: 600; font-size: 14px; display:block; margin-top: 10px; }
+  .note { border-radius: 12px; padding: 10px 12px; font-size: 14px; margin-top: 10px; }
+  .note.warn { background: var(--warn-soft); color: var(--warn); }
+  .note.ok { background: var(--accent-soft); color: var(--accent); }
+  details > summary { list-style: none; cursor: pointer; }
+  details > summary::-webkit-details-marker { display:none; }
+  ol.how { padding-left: 20px; margin: 8px 0; font-size: 15px; }
+  ol.how li { margin: 4px 0; }
+  .ext::after { content: " ↗"; }
+  footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <p class="muted" style="margin:0">Free · private · yours</p>
+  <h1>Install your own Tally</h1>
+  <p>Tally is a household money app for your phone and laptop: your banks, cards and brokerages in one place, spending and income by month, investments, mortgages, upcoming bills and a forecast. This page makes <b>your own copy</b>, with its own name, database and bank connections. Nothing is shared with anyone else’s Tally, except a public list of credit card benefits.</p>
+
+  <section class="card">
+    <h2>Before you start</h2>
+    <p class="muted" style="margin-top:4px">Total: <b>about 40 minutes of your time</b>, plus waiting for Plaid to approve real bank connections (usually a few hours, sometimes 1–2 days). You can stop at any step and come back: your progress is saved in this browser.</p>
+    <ul class="need">
+      <li><b>An email address.</b> Any email works, including Gmail.</li>
+      <li><b>A GitHub account</b> (free): it keeps your copy of the code.</li>
+      <li><b>A Vercel account</b> (free): it runs your app and its database. You can sign up with GitHub.</li>
+      <li><b>A Plaid account</b> (free trial, up to 20 bank connections): how your app reads your banks.</li>
+      <li><b>Optional:</b> a Google account for the free AI features and for “Sign in with Google”.</li>
+    </ul>
+    <p class="muted">The things only you can do: create these accounts, accept their terms, tell Plaid about your use, and sign in to your banks. Everything else is done for you. Links open in a new tab, so this page stays open.</p>
+  </section>
+
+  <div class="bar" role="progressbar" aria-label="Install progress"><div id="bar"></div></div>
+  <p class="muted" id="left" aria-live="polite"></p>
+
+  <ol id="steps" style="list-style:none; padding:0; margin:0"></ol>
+
+  <section class="card" id="continue" hidden>
+    <h2>Carry on in your app</h2>
+    <p>From here, your app keeps track of the rest (Plaid profile, connecting banks, your household, Face ID, notifications), on any device you sign in from.</p>
+    <div class="row"><a class="btn primary ext" id="open-getting-started" target="_blank" rel="noopener noreferrer">Open Getting started</a></div>
+  </section>
+
+  <footer>
+    <p>Saved in this browser only. <button class="ghost" type="button" id="reset">Start over</button></p>
+    <p>Already installed? Updates arrive by themselves once a week. Problems? Open an issue on the <a href="https://github.com/thaoninh/tally-app/issues" target="_blank" rel="noopener noreferrer">Tally app page</a>.</p>
+  </footer>
+</main>
+
+<script>
+(() => {
+  const REPO = 'https://github.com/thaoninh/tally-app';
+  const PAGE = location.href.split('#')[0];
+  const STORE = 'tally-install-v1';
+  const state = Object.assign({ done: {}, name: '', key: '', keySaved: false, appUrl: '' }, JSON.parse(localStorage.getItem(STORE) || '{}'));
+  const save = () => localStorage.setItem(STORE, JSON.stringify(state));
+
+  const slug = (name) => (name || 'tally').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'tally';
+  const newKey = () => {
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  };
+  const cleanUrl = (raw) => {
+    let v = (raw || '').trim();
+    if (!v) return '';
+    if (!/^https?:\/\//.test(v)) v = 'https://' + v;
+    try { const u = new URL(v); return u.protocol === 'https:' ? u.origin : ''; } catch { return ''; }
+  };
+  const deployUrl = () => {
+    const p = new URLSearchParams({
+      'repository-url': REPO,
+      'project-name': slug(state.name),
+      'repository-name': slug(state.name),
+      env: 'TALLY_SETUP_KEY',
+      envDescription: 'Paste the setup key from step 4 of the install page.',
+      envLink: PAGE,
+      stores: JSON.stringify([{ type: 'integration', integrationSlug: 'neon', productSlug: 'neon', protocol: 'storage' }]),
+    });
+    return 'https://vercel.com/new/clone?' + p.toString();
+  };
+
+  const STEPS = [
+    {
+      key: 'plaid', minutes: 10, wait: true, title: 'Sign up for Plaid and ask for real-bank access',
+      body: () => `<p>Do this first: Plaid reviews it while you do the other steps.</p>
+        <ol class="how"><li>Sign up (free). Choose the free trial when asked.</li>
+        <li>On the Production page, request access. Say it’s for <i>personal budgeting for my household</i>, with Transactions and Investments.</li>
+        <li>Plaid emails you when it’s approved. Carry on meanwhile.</li></ol>`,
+      links: [['Plaid: sign up', 'https://dashboard.plaid.com/signup'], ['Plaid: request Production', 'https://dashboard.plaid.com/overview/production']],
+    },
+    {
+      key: 'github', minutes: 2, title: 'Make a GitHub account (skip if you have one)',
+      body: () => `<p>GitHub keeps your copy of the code. Vercel puts it there for you in step 5.</p>`,
+      links: [['GitHub: sign up', 'https://github.com/signup']],
+    },
+    {
+      key: 'vercel', minutes: 2, title: 'Make a Vercel account (skip if you have one)',
+      body: () => `<p>Vercel runs your app and its database, free. Choose <i>Continue with GitHub</i> and the Hobby plan.</p>`,
+      links: [['Vercel: sign up', 'https://vercel.com/signup']],
+    },
+    {
+      key: 'key', minutes: 1, title: 'Name your app and save your setup key',
+      body: () => `<label for="name">Your app’s name</label>
+        <input id="name" maxlength="30" placeholder="Tally" value="${escapeHtml(state.name)}">
+        <p class="muted">It shows on the home screen and in the app’s address (for example <b>${slug(state.name)}.vercel.app</b>, if that’s free). You can change it later.</p>
+        <label for="key">Your setup key</label>
+        <input id="key" class="mono" readonly value="${escapeHtml(state.key)}" aria-describedby="key-note">
+        <div class="row"><button type="button" id="copy-key">Copy</button><button type="button" id="download-key">Download as a file</button></div>
+        <div class="note warn" id="key-note">This key is the master key to your app: anyone with it and your app’s address could set it up before you. Keep it in your password manager or the downloaded file, and share it with no one. You paste it twice: into Vercel (step 5) and into your app (step 6).</div>`,
+    },
+    {
+      key: 'deploy', minutes: 8, title: 'Make your app on Vercel',
+      body: () => `<ol class="how"><li>Click the button below and sign in to Vercel.</li>
+        <li>Pick your GitHub account and keep the suggested repository name. Leave it <b>private</b>.</li>
+        <li>When it asks to add <b>Neon</b> (the database), accept, choose the free plan and the region nearest you.</li>
+        <li>Paste your setup key into <b>TALLY_SETUP_KEY</b>, then click <b>Deploy</b>. Building takes about 3 minutes.</li>
+        <li>When it says Congratulations, copy your app’s address (it ends in <i>.vercel.app</i>) into step 6.</li></ol>`,
+      links: () => (state.key ? [['Deploy to Vercel', deployUrl(), 'primary']] : []),
+      needs: () => (state.key ? '' : 'Do step 4 first: the button needs your setup key.'),
+    },
+    {
+      key: 'setup', minutes: 5, title: 'Open your app and finish Setup',
+      body: () => `<label for="app-url">Your app’s address</label>
+        <input id="app-url" inputmode="url" placeholder="https://${slug(state.name)}.vercel.app" value="${escapeHtml(state.appUrl)}">
+        <p class="muted">Setup asks for your setup key once more, then your name, email, a password and who else in your household may sign in.</p>`,
+      links: () => (state.appUrl ? [['Open Setup', `${state.appUrl}/setup?name=${encodeURIComponent(state.name || 'Tally')}`, 'primary']] : []),
+    },
+  ];
+
+  const escapeHtml = (s) => String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+  function render() {
+    const list = document.getElementById('steps');
+    list.innerHTML = '';
+    let left = 0;
+    STEPS.forEach((s, i) => {
+      const done = Boolean(state.done[s.key]);
+      if (!done) left += s.minutes;
+      const li = document.createElement('li');
+      li.className = 'card' + (done ? ' done' : '');
+      li.id = 'step-' + s.key;
+      const links = typeof s.links === 'function' ? s.links() : s.links || [];
+      const needs = s.needs ? s.needs() : '';
+      const status = done ? 'Done' : s.wait && state.done[s.key + '-started'] ? 'Waiting for Plaid' : 'To do';
+      li.innerHTML = `<details ${done ? '' : 'open'}><summary class="step">
+          <span class="num" aria-hidden="true">${done ? '✓' : i + 1}</span>
+          <span class="step-body"><h2>${s.title}</h2>
+          <span class="meta"><span class="pill ${status === 'Waiting for Plaid' ? 'wait' : ''}">${status}</span>about ${s.minutes} min${s.wait ? ' + Plaid’s review' : ''}</span></span>
+        </summary>
+        <div style="padding-left:44px">${s.body()}
+          ${needs ? `<div class="note warn">${needs}</div>` : ''}
+          ${links.length ? `<div class="row">${links.map(([label, href, kind]) => `<a class="btn ${kind || ''} ext" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`).join('')}</div>` : ''}
+          <div class="row"><button type="button" class="${done ? 'ghost' : 'primary'}" data-done="${s.key}">${done ? 'Mark not done' : 'Done'}</button></div>
+        </div></details>`;
+      list.appendChild(li);
+    });
+    const total = STEPS.reduce((n, s) => n + s.minutes, 0);
+    const doneCount = STEPS.filter((s) => state.done[s.key]).length;
+    document.getElementById('bar').style.width = Math.round(((total - left) / total) * 100) + '%';
+    document.getElementById('left').textContent = doneCount === STEPS.length
+      ? 'This page is done. Finish in your app.'
+      : `${doneCount} of ${STEPS.length} steps done · about ${left} min left here, then about 25 min in your app`;
+    const cont = document.getElementById('continue');
+    cont.hidden = !state.appUrl;
+    if (state.appUrl) document.getElementById('open-getting-started').href = state.appUrl + '/getting-started';
+    wire();
+  }
+
+  function wire() {
+    document.querySelectorAll('[data-done]').forEach((b) => b.addEventListener('click', () => {
+      const k = b.getAttribute('data-done');
+      if (k === 'key' && !state.keySaved && !state.done[k]) {
+        if (!confirm('Have you saved your setup key (copied into your password manager, or downloaded)? Without it you would have to start again.')) return;
+      }
+      if (state.done[k]) delete state.done[k]; else state.done[k] = new Date().toISOString();
+      save(); render();
+      const next = STEPS.find((s) => !state.done[s.key]);
+      if (next && state.done[k]) document.getElementById('step-' + next.key)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }));
+    document.querySelectorAll('#step-plaid a').forEach((a) => a.addEventListener('click', () => { state.done['plaid-started'] = state.done['plaid-started'] || new Date().toISOString(); save(); }));
+    const name = document.getElementById('name');
+    if (name) name.addEventListener('change', () => { state.name = name.value.trim().slice(0, 30); save(); render(); });
+    const copy = document.getElementById('copy-key');
+    if (copy) copy.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(state.key); copy.textContent = 'Copied'; state.keySaved = true; save(); }
+      catch { document.getElementById('key').select(); copy.textContent = 'Press Ctrl+C / ⌘C'; }
+    });
+    const dl = document.getElementById('download-key');
+    if (dl) dl.addEventListener('click', () => {
+      const text = `Setup key for ${state.name || 'Tally'} (keep it private)\n\n${state.key}\n\nPaste it into Vercel as TALLY_SETUP_KEY and into your app's Setup page.\nInstall page: ${PAGE}\n`;
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+      a.download = `${slug(state.name)}-setup-key.txt`;
+      a.click();
+      URL.revokeObjectURL(a.href);
+      state.keySaved = true; save();
+    });
+    const url = document.getElementById('app-url');
+    if (url) url.addEventListener('change', () => {
+      const v = cleanUrl(url.value);
+      if (url.value.trim() && !v) { alert('That doesn’t look like your app’s address. It looks like https://your-app.vercel.app'); return; }
+      state.appUrl = v; save(); render();
+    });
+  }
+
+  document.getElementById('reset').addEventListener('click', () => {
+    if (!confirm('Start over? This forgets your progress and setup key on this page. An app you already made keeps working.')) return;
+    localStorage.removeItem(STORE); location.reload();
+  });
+
+  if (!state.key) { state.key = newKey(); save(); }
+  render();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,51 @@
+{
+  "name": "tally",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "NEXT_TELEMETRY_DISABLED=1 next dev",
+    "build": "tsx scripts/migrate.ts && NEXT_TELEMETRY_DISABLED=1 next build",
+    "start": "NEXT_TELEMETRY_DISABLED=1 next start",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "db:generate": "drizzle-kit generate",
+    "seed": "tsx scripts/seed.ts",
+    "check": "tsc --noEmit && vitest run",
+    "icons": "tsx scripts/make-icons.tsx",
+    "cards": "tsx scripts/card-data.ts"
+  },
+  "dependencies": {
+    "@better-auth/passkey": "1.7.18",
+    "@electric-sql/pglite": "0.5.16",
+    "@neondatabase/serverless": "1.2.0",
+    "better-auth": "1.7.18",
+    "drizzle-orm": "0.45.4",
+    "lucide-react": "1.70.0",
+    "next": "16.4.6",
+    "plaid": "51.0.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-plaid-link": "5.0.0",
+    "recharts": "3.10.1",
+    "tesseract.js": "7.0.0",
+    "unpdf": "2.0.1",
+    "web-push": "3.6.7",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "4.3.5",
+    "@types/node": "24.19.2",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@types/web-push": "3.6.4",
+    "drizzle-kit": "0.31.11",
+    "tailwindcss": "4.3.5",
+    "tsx": "4.23.15",
+    "typescript": "6.0.3",
+    "vercel": "65.14.0",
+    "vitest": "5.1.0"
+  }
+}

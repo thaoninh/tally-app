@@ -1,0 +1,248 @@
+@import 'tailwindcss';
+
+@custom-variant dark (@media (prefers-color-scheme: dark));
+
+@theme {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-soft: var(--accent-soft);
+  --color-pos: var(--pos);
+  --color-neg: var(--neg);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-yellow: var(--yellow);
+}
+
+:root {
+  --bg: #f4f5f7;
+  --surface: #ffffff;
+  --surface-2: #f1f3f5;
+  --ink: #111827;
+  --muted: #6b7280;
+  --line: #e5e7eb;
+  --accent: #0f766e;
+  --accent-ink: #ffffff;
+  --accent-soft: #ccfbf1;
+  --pos: #15803d;
+  --neg: #b91c1c;
+  --warn: #b45309;
+  --warn-soft: #fef3c7;
+  --yellow: #ca8a04;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0f14;
+    --surface: #131a22;
+    --surface-2: #1b242e;
+    --ink: #e8edf2;
+    --muted: #93a1b0;
+    --line: #243040;
+    --accent: #2dd4bf;
+    --accent-ink: #062925;
+    --accent-soft: #123c38;
+    --pos: #4ade80;
+    --neg: #f87171;
+    --warn: #fbbf24;
+    --warn-soft: #3a2a0a;
+    --yellow: #facc15;
+    color-scheme: dark;
+  }
+}
+
+/*
+ * Color themes (Settings → Features, src/lib/themes.ts). Each theme swaps only the accent colors and the
+ * Home net-worth card; teal (the :root values above) is the default. The app layout puts data-theme on
+ * the wrapper around every signed-in page.
+ */
+:root {
+  --hero-from: #14b8a6;
+  --hero-via: #0891b2;
+  --hero-to: #4f46e5;
+  --hero-glow: rgb(232 121 249 / 0.2);
+}
+[data-theme='purple'] {
+  --accent: #7c3aed;
+  --accent-ink: #ffffff;
+  --accent-soft: #ede9fe;
+  --hero-from: #a855f7;
+  --hero-via: #7c3aed;
+  --hero-to: #4338ca;
+  --hero-glow: rgb(244 114 182 / 0.22);
+}
+[data-theme='gold'] {
+  --accent: #a16207;
+  --accent-ink: #ffffff;
+  --accent-soft: #fef3c7;
+  --hero-from: #ca8a04;
+  --hero-via: #b45309;
+  --hero-to: #7c2d12;
+  --hero-glow: rgb(253 224 71 / 0.25);
+}
+[data-theme='blue'] {
+  --accent: #1d4ed8;
+  --accent-ink: #ffffff;
+  --accent-soft: #dbeafe;
+  --hero-from: #3b82f6;
+  --hero-via: #2563eb;
+  --hero-to: #1e3a8a;
+  --hero-glow: rgb(56 189 248 / 0.25);
+}
+@media (prefers-color-scheme: dark) {
+  [data-theme='purple'] {
+    --accent: #a78bfa;
+    --accent-ink: #1e1036;
+    --accent-soft: #2e2152;
+  }
+  [data-theme='gold'] {
+    --accent: #facc15;
+    --accent-ink: #2a1f02;
+    --accent-soft: #3a300a;
+  }
+  [data-theme='blue'] {
+    --accent: #60a5fa;
+    --accent-ink: #0b1b3a;
+    --accent-soft: #172a4d;
+  }
+}
+
+/* Tailwind's --color-* tokens resolve at :root, so re-point them where the theme is set. */
+[data-theme] {
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-soft: var(--accent-soft);
+}
+
+.hero-card {
+  background-image: linear-gradient(to bottom right, var(--hero-from), var(--hero-via), var(--hero-to));
+}
+.hero-glow {
+  background: var(--hero-glow);
+}
+
+html,
+body {
+  background: var(--bg);
+  color: var(--ink);
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  font-feature-settings: 'tnum' 1;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+/* A sheet's button row: at least 1rem below the buttons, more above a phone's home bar.
+   (pb-safe alone replaced p-4's bottom padding with the inset, often 0, so buttons sat on the edge.) */
+.pb-safe-pad {
+  padding-bottom: max(1rem, env(safe-area-inset-bottom));
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 0.45);
+}
+
+@keyframes sheet-up {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+}
+
+.sheet {
+  animation: sheet-up 160ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet {
+    animation: none;
+  }
+}
+
+/*
+ * Tally agent's face (bug #35, src/components/agent/TallyFace.tsx): a tally mark, four strokes and a
+ * slash. Ready breathes, Listening leans in, Working counts the strokes up while the slash crosses
+ * them, Answer lands the slash with one glow, Off is grey with no slash.
+ */
+.tally-face { color: var(--accent); }
+.tally-face .disc { fill: var(--accent-soft); }
+.tally-face .s { stroke: currentColor; stroke-width: 6; stroke-linecap: round; transform-box: fill-box; transform-origin: 50% 70%; }
+.tally-face .x { stroke: currentColor; stroke-width: 6; stroke-linecap: round; stroke-dasharray: 60; stroke-dashoffset: 0; }
+.tally-face .ring { fill: none; stroke: currentColor; stroke-width: 3; stroke-dasharray: 8 14; opacity: 0; transform-origin: 50px 50px; }
+.tally-face[data-state='idle'] .s { animation: tally-breathe 3.2s ease-in-out infinite; }
+.tally-face[data-state='idle'] .s:nth-child(2) { animation-delay: 0.15s; }
+.tally-face[data-state='idle'] .s:nth-child(3) { animation-delay: 0.3s; }
+.tally-face[data-state='idle'] .s:nth-child(4) { animation-delay: 0.45s; }
+.tally-face[data-state='listen'] .s { transform: skewX(-8deg); transition: transform 0.2s; }
+.tally-face[data-state='listen'] .x { opacity: 0.35; }
+.tally-face[data-state='work'] .s { animation: tally-count 1.6s ease-in-out infinite; }
+.tally-face[data-state='work'] .s:nth-child(2) { animation-delay: 0.2s; }
+.tally-face[data-state='work'] .s:nth-child(3) { animation-delay: 0.4s; }
+.tally-face[data-state='work'] .s:nth-child(4) { animation-delay: 0.6s; }
+.tally-face[data-state='work'] .x { animation: tally-slash 1.6s ease-in-out infinite; }
+.tally-face[data-state='work'] .ring { opacity: 0.55; animation: tally-spin 2.4s linear infinite; }
+.tally-face[data-state='speak'] .x { animation: tally-draw 0.6s ease-out both; }
+.tally-face[data-state='speak'] .disc { animation: tally-glow 1.2s ease-out; }
+.tally-face[data-state='off'] { color: var(--muted); }
+.tally-face[data-state='off'] .x { opacity: 0; }
+.tally-face[data-state='off'] .s { opacity: 0.5; }
+@keyframes tally-breathe { 50% { transform: scaleY(0.86); } }
+@keyframes tally-count { 0%, 100% { transform: scaleY(0.35); opacity: 0.35; } 40%, 70% { transform: scaleY(1); opacity: 1; } }
+@keyframes tally-slash { 0%, 55% { stroke-dashoffset: 60; } 85%, 100% { stroke-dashoffset: 0; } }
+@keyframes tally-draw { from { stroke-dashoffset: 60; } }
+@keyframes tally-glow { 0% { fill: var(--accent); } 100% { fill: var(--accent-soft); } }
+@keyframes tally-spin { to { transform: rotate(360deg); } }
+@keyframes agent-rise { from { opacity: 0; transform: translateY(12px) scale(0.98); } }
+@keyframes agent-in { from { opacity: 0; transform: translateY(4px); } }
+.agent-rise { animation: agent-rise 0.45s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.agent-in { animation: agent-in 0.3s ease; }
+@media (prefers-reduced-motion: reduce) {
+  .tally-face *, .agent-rise, .agent-in { animation: none !important; }
+}
+
+/* Chart colors: eight categorical slots (fixed order, checked for color blindness) and gray for "Everything else". */
+:root {
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  --series-4: #eda100;
+  --series-5: #e87ba4;
+  --series-6: #008300;
+  --series-7: #6250d6;
+  --series-8: #e34948;
+  --series-other: #9ca3af;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --series-1: #3987e5;
+    --series-2: #d95926;
+    --series-3: #199e70;
+    --series-4: #c98500;
+    --series-5: #d55181;
+    --series-6: #0ca30c;
+    --series-7: #9085e9;
+    --series-8: #e66767;
+    --series-other: #6b7280;
+  }
+}

@@ -1,0 +1,8 @@
+# Never upload local data or secrets.
+.data
+.env*
+!.env.example
+.next
+node_modules
+*.log
+.reference

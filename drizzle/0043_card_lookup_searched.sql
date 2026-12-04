@@ -1,0 +1,1 @@
+ALTER TABLE "card_product_updates" ADD COLUMN "searched" boolean DEFAULT true NOT NULL;

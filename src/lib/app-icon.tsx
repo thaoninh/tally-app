@@ -1,0 +1,146 @@
+import type { MetadataRoute } from 'next';
+
+/**
+ * Tally's icon artwork, shared by the browser tab icon, the home-screen icons and the
+ * notification images, so every place shows the same white tally marks (four strokes and a
+ * slash) on teal.
+ */
+export const BRAND_TEAL = '#0f766e';
+
+/** Paths of the static icons in `public/icons/` (made by `pnpm icons`). */
+export const ICONS = {
+  /** Large colour picture beside a notification's text. */
+  notification: { src: '/icons/notification-192.png', size: 192 },
+  /** Small status-bar picture on Android. Only its shape counts: white on transparent. */
+  badge: { src: '/icons/badge-96.png', size: 96 },
+  /** Home-screen icons. */
+  any192: { src: '/icons/icon-192.png', size: 192 },
+  any512: { src: '/icons/icon-512.png', size: 512 },
+  /** Full-bleed home-screen icon Android crops to a circle or squircle. */
+  maskable512: { src: '/icons/maskable-512.png', size: 512 },
+} as const;
+
+export type IconKind = 'rounded' | 'square' | 'maskable' | 'badge';
+
+/** How much of the tile the marks fill, relative to the 100-unit drawing below. */
+const SCALE: Record<IconKind, number> = { rounded: 1, square: 1, maskable: 0.78, badge: 1.22 };
+
+/**
+ * The tally marks as SVG on a 100×100 grid. The slash is cut out of the strokes with a
+ * gap so the five marks stay distinct, even as a one-colour badge.
+ */
+export function tallySvg(kind: IconKind, color: string = BRAND_TEAL): string {
+  const s = SCALE[kind];
+  const strokes = [24, 38, 52, 66]
+    .map((x) => `<rect x="${x}" y="24" width="8" height="52" rx="4" fill="white"/>`)
+    .join('');
+  const slash = 'x1="17" y1="68" x2="83" y2="34" stroke-linecap="round"';
+  const tile =
+    kind === 'badge' ? '' : `<rect width="100" height="100" rx="${kind === 'rounded' ? 22 : 0}" fill="${color}"/>`;
+  return (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">' +
+    '<defs><mask id="gap" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">' +
+    `<rect width="100" height="100" fill="white"/><line ${slash} stroke="black" stroke-width="17"/></mask></defs>` +
+    tile +
+    `<g transform="translate(50 50) scale(${s}) translate(-50 -50)">` +
+    `<g mask="url(#gap)">${strokes}</g><line ${slash} stroke="white" stroke-width="8"/></g></svg>`
+  );
+}
+
+/**
+ * - `rounded`: teal tile with rounded corners (browser tab, notifications, home screen).
+ * - `square`: teal tile to the edges (iOS rounds it itself).
+ * - `maskable`: teal to the edges, marks kept inside the central 80% safe zone.
+ * - `badge`: white marks on transparent, nothing else, for Android's alpha mask.
+ */
+export function appIconArt(kind: IconKind, size: number, look: IconLook = DEFAULT_LOOK) {
+  const color = iconColor(look.color);
+  if (look.style === 'image' && look.image && kind !== 'badge') {
+    // The person's own picture, cropped to the tile (maskable keeps a margin of the tile color).
+    const inset = kind === 'maskable' ? Math.round(size * 0.1) : 0;
+    const radius = kind === 'rounded' ? Math.round(size * 0.22) : 0;
+    return (
+      <div style={{ display: 'flex', width: size, height: size, background: color, borderRadius: radius, overflow: 'hidden', padding: inset }}>
+        <img src={look.image} width={size - inset * 2} height={size - inset * 2} style={{ objectFit: 'cover' }} alt="" />
+      </div>
+    );
+  }
+  if (look.style === 'letter') {
+    const scale = SCALE[kind];
+    return (
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          width: size,
+          height: size,
+          background: kind === 'badge' ? 'transparent' : color,
+          borderRadius: kind === 'rounded' ? Math.round(size * 0.22) : 0,
+          color: 'white',
+          fontSize: Math.round(size * 0.62 * scale * (kind === 'maskable' ? 0.85 : 1)),
+          fontWeight: 800,
+          lineHeight: 1,
+        }}
+      >
+        {look.letter}
+      </div>
+    );
+  }
+  const src = `data:image/svg+xml;base64,${Buffer.from(tallySvg(kind, color)).toString('base64')}`;
+  return <img src={src} width={size} height={size} alt="" />;
+}
+
+/** Tile colors an installer copy can pick for its icon (Settings → Name and icon). */
+export const ICON_COLORS = [
+  { key: 'teal', label: 'Teal', hex: BRAND_TEAL },
+  { key: 'purple', label: 'Purple', hex: '#7c3aed' },
+  { key: 'gold', label: 'Gold', hex: '#a16207' },
+  { key: 'blue', label: 'Blue', hex: '#1d4ed8' },
+  { key: 'rose', label: 'Rose', hex: '#be123c' },
+  { key: 'slate', label: 'Slate', hex: '#334155' },
+] as const;
+export type IconColorKey = (typeof ICON_COLORS)[number]['key'];
+export const iconColor = (key: string): string => ICON_COLORS.find((c) => c.key === key)?.hex ?? BRAND_TEAL;
+
+export const ICON_STYLES = ['marks', 'letter', 'image'] as const;
+export type IconStyle = (typeof ICON_STYLES)[number];
+
+/** How the icon looks: tally marks, the app's first letter, or the person's own picture. */
+export type IconLook = { style: IconStyle; color: string; letter: string; image: string | null };
+
+export const DEFAULT_LOOK: IconLook = { style: 'marks', color: 'teal', letter: 'T', image: null };
+
+export const isDefaultLook = (look: IconLook): boolean => look.style === 'marks' && iconColor(look.color) === BRAND_TEAL;
+
+/** The look from saved settings; anything unknown falls back to the original. */
+export function iconLookFrom(env: Record<string, string | undefined>, name: string): IconLook {
+  const style = (ICON_STYLES as readonly string[]).includes(env.ICON_STYLE ?? '') ? (env.ICON_STYLE as IconStyle) : 'marks';
+  const image = env.ICON_IMAGE?.startsWith('data:image/') ? env.ICON_IMAGE : null;
+  const letter = (name.match(/[\p{L}\p{N}]/u)?.[0] ?? 'T').toUpperCase();
+  return { style: style === 'image' && !image ? 'marks' : style, color: env.ICON_COLOR || 'teal', letter, image };
+}
+
+/**
+ * The web app manifest. The original icon is the static PNGs in public/icons; a custom name's or
+ * look's icon (installer copies, bug #34) is drawn on request by /app-icons/<file>.
+ */
+export function buildManifest(name: string, look: IconLook = DEFAULT_LOOK): MetadataRoute.Manifest {
+  const src = (icon: { src: string }) => (isDefaultLook(look) ? icon.src : icon.src.replace('/icons/', '/app-icons/'));
+  const png = (icon: { src: string; size: number }) => ({ src: src(icon), sizes: `${icon.size}x${icon.size}`, type: 'image/png' });
+  return {
+    name,
+    short_name: name,
+    description: 'Household money: accounts, spending, income and investments.',
+    start_url: '/',
+    display: 'standalone',
+    background_color: '#f4f5f7',
+    theme_color: iconColor(look.color),
+    icons: [
+      { ...png(ICONS.any192), purpose: 'any' },
+      { ...png(ICONS.any512), purpose: 'any' },
+      { ...png(ICONS.maskable512), purpose: 'maskable' },
+      { src: '/apple-icon', sizes: '180x180', type: 'image/png' },
+    ],
+  };
+}
