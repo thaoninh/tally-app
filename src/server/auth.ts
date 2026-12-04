@@ -6,18 +6,16 @@ import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { getDb, schema } from '@/db';
 import { appName } from '@/lib/app-name';
+import { householdFrom, type Household } from '@/lib/household';
 import { loadAppConfig, onConfigChange } from './app-config';
 
 const isProduction = process.env.NODE_ENV === 'production';
 
+/** The household (ALLOWED_EMAILS plus Settings → Household's additions) and where each list comes from. */
+export const household = (): Household => householdFrom(process.env, isProduction ? '' : 'demo@tally.local');
+
 /** The household: only these email addresses can sign in. */
-export function allowedEmails(): string[] {
-  const raw = process.env.ALLOWED_EMAILS ?? (isProduction ? '' : 'demo@tally.local');
-  return raw
-    .split(',')
-    .map((email) => email.trim().toLowerCase())
-    .filter(Boolean);
-}
+export const allowedEmails = (): string[] => household().all;
 
 export const isAllowed = (email: string | null | undefined): boolean =>
   Boolean(email) && allowedEmails().includes(email!.toLowerCase());

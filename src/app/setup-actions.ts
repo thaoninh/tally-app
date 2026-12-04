@@ -6,8 +6,9 @@ import { z } from 'zod';
 import { getDb } from '@/db';
 import { ICON_COLORS, ICON_STYLES } from '@/lib/app-icon';
 import { cleanAppName, parseEmails, STEPS, type StepKey } from '@/lib/getting-started';
+import { householdChange } from '@/lib/household';
 import { isSetInEnvironment, saveAppConfig } from '@/server/app-config';
-import { requireUser } from '@/server/auth';
+import { allowedEmails, household, requireUser } from '@/server/auth';
 import { recordEvent } from '@/server/events';
 import { markStep, needsSetup, savePlaidKeys } from '@/server/self-host';
 import { isSelfHosted, SETUP_COOKIE, setupCookieValue, setupKeyMatches } from '@/server/setup-key';
@@ -18,10 +19,11 @@ import type { ActionResult } from './actions';
  * anyone has an account, so it checks the setup key (from the install page) instead of a session.
  */
 
-async function signedIn<T>(work: () => Promise<T>): Promise<ActionResult<T>> {
+async function signedIn<T>(work: () => Promise<T>, { anyApp = false } = {}): Promise<ActionResult<T>> {
   await requireUser();
-  // Only installer copies keep their settings in the app; Sam's Tally keeps them in Vercel.
-  if (!isSelfHosted()) return fail('This app’s settings are kept in Vercel.');
+  // Only installer copies keep their settings in the app; Sam's Tally keeps them in Vercel
+  // (except Settings → Household, which works on every app).
+  if (!anyApp && !isSelfHosted()) return fail('This app’s settings are kept in Vercel.');
   try {
     const data = await work();
     revalidatePath('/', 'layout');
@@ -124,15 +126,18 @@ export async function saveGoogleSignIn(clientId: string, clientSecret: string): 
 
 /** Settings → Household: who can sign in. Your own email always stays on it. */
 export async function saveHousehold(text: string): Promise<ActionResult<{ emails: string[] }>> {
-  return signedIn(async () => {
-    if (isSetInEnvironment('ALLOWED_EMAILS')) throw new Error('This app’s household list is set in Vercel (ALLOWED_EMAILS); change it there.');
-    const me = (await requireUser()).email.toLowerCase();
-    const { emails, bad } = parseEmails(String(text));
-    if (bad.length) throw new Error(`These don’t look like email addresses: ${bad.join(', ')}`);
-    const list = [me, ...emails.filter((e) => e !== me)];
-    await saveAppConfig(await getDb(), { ALLOWED_EMAILS: list.join(',') });
-    return { emails: list };
-  });
+  return signedIn(
+    async () => {
+      const me = (await requireUser()).email.toLowerCase();
+      const { emails, bad } = parseEmails(String(text));
+      if (bad.length) throw new Error(`These don’t look like email addresses: ${bad.join(', ')}`);
+      // Vercel's list can't be changed here: only people added on top of it are saved.
+      const vercelList = isSetInEnvironment('ALLOWED_EMAILS') ? household().base : null;
+      await saveAppConfig(await getDb(), householdChange({ me, entered: emails, vercelList }));
+      return { emails: allowedEmails() };
+    },
+    { anyApp: true },
+  );
 }
 
 const identityInput = z.object({

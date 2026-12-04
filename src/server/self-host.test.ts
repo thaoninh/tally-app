@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { appConfig, passkey, plaidItems, user } from '@/db/schema';
 import { loadAppConfig, readAppConfig, readState, resetAppConfigCache, saveAppConfig } from './app-config';
 import { checkPlaidKeys, claimDailyRun, ensureSelfHostKeys, gettingStarted, markStep, needsSetup, savePlaidKeys } from './self-host';
+import { householdChange, householdFrom } from '@/lib/household';
 import { testDb } from './test-db';
 
 const ID = 'a'.repeat(24);
@@ -29,6 +30,21 @@ describe('installer copies (bug #34)', () => {
     expect(await readAppConfig(db, 'GEMINI_API_KEY')).toBe('AIza-secret');
     await saveAppConfig(db, { GEMINI_API_KEY: '' });
     expect(process.env.GEMINI_API_KEY).toBeUndefined();
+  });
+
+  it('copies the people added on Settings → Household into the sign-in list', async () => {
+    const db = await testDb();
+    const before = process.env.ALLOWED_EMAILS;
+    process.env.ALLOWED_EMAILS = 'me@example.com';
+    try {
+      await saveAppConfig(db, householdChange({ me: 'me@example.com', entered: ['friend@example.com'], vercelList: ['me@example.com'] }));
+      expect(householdFrom(process.env).all).toEqual(['me@example.com', 'friend@example.com']);
+      await saveAppConfig(db, householdChange({ me: 'me@example.com', entered: [], vercelList: ['me@example.com'] }));
+      expect(householdFrom(process.env).all).toEqual(['me@example.com']);
+    } finally {
+      if (before === undefined) delete process.env.ALLOWED_EMAILS;
+      else process.env.ALLOWED_EMAILS = before;
+    }
   });
 
   it('picks up a change saved on another server when it reloads', async () => {

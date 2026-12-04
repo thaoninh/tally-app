@@ -10,7 +10,7 @@ import {
 } from '@/components/SettingsForms';
 import { PageHeader, Section } from '@/components/ui';
 import { getDb } from '@/db';
-import { allowedEmails, googleLoginEnabled, requireUser } from '@/server/auth';
+import { googleLoginEnabled, household, requireUser } from '@/server/auth';
 import { listCategories, listRules, type CategoryRow } from '@/server/data';
 import { childrenOf, isTopLevelChoice, propertiesOf } from '@/lib/categories';
 import { recentEvents } from '@/server/events';
@@ -62,11 +62,6 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
               Getting started: setup steps and what this app can do
               <span className="text-accent">Open</span>
             </Link>
-            <div id="household" className="scroll-mt-20">
-              <Section title="Household" color="#0ea5e9" hint={`${allowedEmails().length} ${allowedEmails().length === 1 ? 'person' : 'people'} can sign in`}>
-                <HouseholdSettings me={user.email.toLowerCase()} emails={allowedEmails()} fromVercel={isSetInEnvironment('ALLOWED_EMAILS')} />
-              </Section>
-            </div>
             <div id="app-icon" className="scroll-mt-20">
               <Section title="Name and icon" color="#8b5cf6" hint={appName()}>
                 {(() => {
@@ -183,12 +178,21 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
             app&apos;s export. Shows a dry run first; filled-in rows are marked “From report”.
           </p>
         </Section>
-        <Section title="Household" color="#ec4899" hint={`${allowedEmails().length} people`}>
-          <p className="mb-2 text-sm text-muted">These people can sign in and see everything. Change the list with ALLOWED_EMAILS in your hosting settings.</p>
-          <ul className="text-sm">
-            {allowedEmails().map((email) => <li key={email} className="py-1">{email}</li>)}
-          </ul>
-        </Section>
+        <div id="household" className="scroll-mt-20">
+          {(() => {
+            const people = household();
+            const fromVercel = isSetInEnvironment('ALLOWED_EMAILS');
+            return (
+              <Section title="Household" color="#ec4899" hint={`${people.all.length} ${people.all.length === 1 ? 'person' : 'people'} can sign in`}>
+                <HouseholdSettings
+                  me={user.email.toLowerCase()}
+                  fixed={fromVercel ? people.base : null}
+                  editable={fromVercel ? people.added : people.all}
+                />
+              </Section>
+            );
+          })()}
+        </div>
       </div>
     </>
   );

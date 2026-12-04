@@ -11,6 +11,8 @@ import { decrypt, encrypt } from './crypto';
 export const CONFIG_KEYS = {
   APP_NAME: { secret: false },
   ALLOWED_EMAILS: { secret: false },
+  /** Settings → Household's additions when ALLOWED_EMAILS comes from Vercel (src/lib/household.ts). */
+  EXTRA_EMAILS: { secret: false },
   TZ_HOUSEHOLD: { secret: false },
   PLAID_CLIENT_ID: { secret: false },
   PLAID_SECRET: { secret: true },

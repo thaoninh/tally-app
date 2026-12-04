@@ -28,17 +28,15 @@ function useSave() {
   return { run, pending, note };
 }
 
-/** Settings → Household on an installer copy (bug #34): who may sign in. */
-export function HouseholdSettings({ me, emails, fromVercel }: { me: string; emails: string[]; fromVercel: boolean }) {
-  const [text, setText] = useState(emails.filter((e) => e !== me).join('\n'));
+/**
+ * Settings → Household: who may sign in. `fixed` is the list set in Vercel (ALLOWED_EMAILS), which
+ * this page can't change; `editable` are the people the page manages (added on top of Vercel's list,
+ * or the whole list on an installer copy).
+ */
+export function HouseholdSettings({ me, fixed, editable }: { me: string; fixed: string[] | null; editable: string[] }) {
+  const [text, setText] = useState(editable.filter((e) => e !== me).join('\n'));
   const { run, pending, note } = useSave();
-  if (fromVercel) {
-    return (
-      <p className="text-sm text-muted">
-        This app’s household list is set in Vercel (ALLOWED_EMAILS): {emails.join(', ')}.
-      </p>
-    );
-  }
+  const fixedOthers = (fixed ?? []).filter((e) => e !== me);
   return (
     <form
       className="space-y-3"
@@ -54,8 +52,16 @@ export function HouseholdSettings({ me, emails, fromVercel }: { me: string; emai
       <div className="text-sm">
         <span className="font-medium">You:</span> {me}
       </div>
-      <label className="block text-sm font-medium" htmlFor="household-emails">Others (one per line)</label>
-      <textarea id="household-emails" rows={3} value={text} onChange={(e) => setText(e.target.value)} className={field} placeholder="partner@example.com" />
+      {fixedOthers.length > 0 && (
+        <div className="text-sm">
+          <span className="font-medium">Set in Vercel:</span> {fixedOthers.join(', ')}
+          <p className="text-xs text-muted">Always allowed. Change these in Vercel (ALLOWED_EMAILS).</p>
+        </div>
+      )}
+      <label className="block text-sm font-medium" htmlFor="household-emails">
+        {fixed ? 'Also allow (one per line)' : 'Others (one per line)'}
+      </label>
+      <textarea id="household-emails" rows={3} value={text} onChange={(e) => setText(e.target.value)} className={field} placeholder={fixed ? 'someone@example.com' : 'partner@example.com'} />
       <button className={`${buttonClass.primary} min-h-11`} disabled={pending}>{pending ? 'Saving…' : 'Save household'}</button>
       {note}
     </form>

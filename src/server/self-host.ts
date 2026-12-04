@@ -3,6 +3,7 @@ import { Configuration, CountryCode, PlaidApi, PlaidEnvironments } from 'plaid/l
 import type { Db } from '@/db';
 import { passkey, plaidItems, pushSubscriptions, user } from '@/db/schema';
 import { checklist, type Checklist, type ChecklistFacts, type StepKey } from '@/lib/getting-started';
+import { householdFrom } from '@/lib/household';
 import { loadAppConfig, readAppConfig, readState, saveAppConfig, writeState } from './app-config';
 import { isSelfHosted } from './setup-key';
 
@@ -60,7 +61,7 @@ export async function gettingStarted(db: Db, userId: string): Promise<Checklist>
         ? 'production'
         : 'sandbox',
     banks: banks[0]?.n ?? 0,
-    householdEmails: (process.env.ALLOWED_EMAILS ?? '').split(',').filter((e) => e.trim()).length,
+    householdEmails: householdFrom(process.env).all.length,
     hasPasskey: (keys[0]?.n ?? 0) > 0,
     hasPush: (push[0]?.n ?? 0) > 0,
     gemini: Boolean(process.env.GEMINI_API_KEY),
