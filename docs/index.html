@@ -153,6 +153,7 @@
         <li>Pick your GitHub account and keep the suggested repository name. Leave it <b>private</b>.</li>
         <li>When it asks to add <b>Neon</b> (the database), accept, choose the free plan and the region nearest you.</li>
         <li>Paste your setup key into <b>TALLY_SETUP_KEY</b>, then click <b>Deploy</b>. Building takes about 3 minutes.</li>
+        <li>If it stays on “Preparing deployment” for more than 2 minutes, open your project on Vercel, go to <b>Deployments</b>, click <b>…</b> → <b>Create Deployment</b>, type <b>main</b> and click <b>Deploy to Production</b>. When that build finishes, your address is under <b>Domains</b> on the project page.</li>
         <li>When it says Congratulations, copy your app’s address (it ends in <i>.vercel.app</i>) into step 6.</li></ol>`,
       links: () => (state.key ? [['Deploy to Vercel', deployUrl(), 'primary']] : []),
       needs: () => (state.key ? '' : 'Do step 4 first: the button needs your setup key.'),
