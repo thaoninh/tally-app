@@ -1,0 +1,41 @@
+# Keeps an installed copy of Tally up to date (bug #34). Every Monday it brings in the latest
+# public Tally (github.com/thaoninh/tally-app) and pushes it here; Vercel then rebuilds the app
+# by itself, and the build applies any database changes. Your settings and data live in Vercel
+# and your database, not in these files, so nothing of yours is overwritten.
+#
+# To stop updates: GitHub → this repository → Actions → "Update from Tally" → ⋯ → Disable workflow.
+# To update now: same page → Run workflow.
+name: Update from Tally
+
+on:
+  schedule:
+    - cron: '0 9 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    # The public copy itself doesn't update from itself.
+    if: github.repository != 'thaoninh/tally-app'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bring in the latest Tally
+        run: |
+          set -euo pipefail
+          curl -fsSL https://github.com/thaoninh/tally-app/archive/refs/heads/main.tar.gz -o "$RUNNER_TEMP/tally.tgz"
+          mkdir "$RUNNER_TEMP/tally"
+          tar -xzf "$RUNNER_TEMP/tally.tgz" -C "$RUNNER_TEMP/tally" --strip-components=1
+          # .github stays as it is: GitHub doesn't let this job change its own workflow files.
+          rsync -a --delete --exclude .git --exclude .github "$RUNNER_TEMP/tally/" ./
+          git config user.name "Tally updates"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Already up to date."
+            exit 0
+          fi
+          git commit -m "Update to the latest Tally ($(date -u +%F))"
+          git push
