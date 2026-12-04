@@ -56,6 +56,8 @@ export function TransactionSheet({
 
   const pick = (categoryId: number) => {
     setSelected(categoryId);
+    // The database marks a Subscriptions charge recurring (migration 0047); show it right away.
+    if (categories.find((c) => c.id === categoryId)?.name.toLowerCase() === 'subscriptions') setRecurring(true);
     start(async () => {
       const result = await categorize(transaction.id, categoryId, remember);
       if (!result.ok) return setMessage(result.error);
