@@ -338,6 +338,23 @@ export async function getColorTheme(db: Db, userId: string): Promise<ThemeKey> {
   return themeOrDefault(row?.theme);
 }
 
+/** The color theme and whether this person also wants it on the app icon. */
+export async function getThemeChoice(db: Db, userId: string): Promise<{ theme: ThemeKey; appIcon: boolean }> {
+  const [row] = await db
+    .select({ theme: userSettings.colorTheme, appIcon: userSettings.themeAppIcon })
+    .from(userSettings)
+    .where(eq(userSettings.userId, userId));
+  return { theme: themeOrDefault(row?.theme), appIcon: row?.appIcon ?? false };
+}
+
+export async function setThemeAppIcon(db: Db, userId: string, on: boolean) {
+  const set = { themeAppIcon: on, updatedAt: new Date() };
+  await db
+    .insert(userSettings)
+    .values({ userId, ...set })
+    .onConflictDoUpdate({ target: userSettings.userId, set });
+}
+
 export async function setColorTheme(db: Db, userId: string, theme: ThemeKey) {
   const set = { colorTheme: theme, updatedAt: new Date() };
   await db

@@ -65,7 +65,7 @@ import { checkReceipts, notifyUser, pushConfigured, sendToUser, syncAllAndNotify
 import { markAllNotificationsRead, markNotificationRead } from '@/server/inbox';
 import { resumePrediction, stopPrediction, upcomingPredictions } from '@/server/predictions';
 import { todayIso } from '@/lib/format';
-import { removePushDevice, saveNotificationPrefs, savePushDevice, setColorTheme, setFeatures } from '@/server/mutations';
+import { removePushDevice, saveNotificationPrefs, savePushDevice, setColorTheme, setFeatures, setThemeAppIcon } from '@/server/mutations';
 import { isFeatureKey } from '@/lib/features';
 import {
   accessTokenFor,
@@ -710,6 +710,16 @@ export async function saveColorTheme(theme: string) {
     await setColorTheme(await getDb(), user.id, key);
     revalidatePath('/', 'layout');
     return key;
+  });
+}
+
+/** Settings → Features: use the color theme for the app icon (browser tab, home screen) too. */
+export async function saveThemeAppIcon(on: boolean) {
+  const user = await requireUser();
+  return run(async () => {
+    await setThemeAppIcon(await getDb(), user.id, z.boolean().parse(on));
+    revalidatePath('/', 'layout');
+    return on;
   });
 }
 

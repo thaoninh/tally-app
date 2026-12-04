@@ -3,8 +3,9 @@ import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { buildManifest } from './app-icon';
+import { buildManifest, DEFAULT_LOOK, tallySvg } from './app-icon';
 import { ICONS } from './app-icon';
+import { themeIconBase, themeTile } from './themes';
 
 const publicFile = (src: string) => readFileSync(join(process.cwd(), 'public', src));
 
@@ -103,6 +104,27 @@ describe('manifest', () => {
     for (const icon of icons.filter((i) => i.src.startsWith('/icons/'))) {
       expect(() => publicFile(icon.src)).not.toThrow();
     }
+  });
+});
+
+describe('color theme icons', () => {
+  it('draws one color as a plain tile and several as a gradient', () => {
+    expect(tallySvg('rounded', themeTile('red'))).toContain('fill="#b91c1c"');
+    const rainbow = tallySvg('rounded', themeTile('rainbow'));
+    expect(rainbow).toContain('<linearGradient id="tile"');
+    expect(rainbow).toContain('fill="url(#tile)"');
+    expect(rainbow.match(/<stop /g)).toHaveLength(6);
+  });
+
+  it("points a theme's manifest at that theme's icons", () => {
+    const manifest = buildManifest('Tally', { ...DEFAULT_LOOK, tile: themeTile('unicorn') }, themeIconBase('unicorn'));
+    expect(manifest.theme_color).toBe('#f472b6');
+    expect(manifest.icons?.map((i) => i.src)).toEqual([
+      '/app-icons/theme/unicorn/icon-192.png',
+      '/app-icons/theme/unicorn/icon-512.png',
+      '/app-icons/theme/unicorn/maskable-512.png',
+      '/app-icons/theme/unicorn/apple-180.png',
+    ]);
   });
 });
 

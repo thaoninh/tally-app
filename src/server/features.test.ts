@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { user } from '@/db/schema';
 import { enabledFeatures } from '@/lib/features';
-import { getColorTheme, getFeatures, getPhoneNumber, setColorTheme, setFeatures, setPhoneNumber } from './mutations';
+import { getColorTheme, getFeatures, getPhoneNumber, getThemeChoice, setColorTheme, setFeatures, setPhoneNumber, setThemeAppIcon } from './mutations';
 import { testDb } from './test-db';
 
 describe('feature choices', () => {
@@ -45,5 +45,16 @@ describe('color theme', () => {
 
     await setColorTheme(db, 'A', 'gold');
     expect(await getColorTheme(db, 'A')).toBe('gold');
+  });
+
+  it('only goes on the app icon when that is turned on, and keeps the theme', async () => {
+    const db = await testDb();
+    await db.insert(user).values([{ id: 'A', name: 'A', email: 'a@x.test' }]);
+    expect(await getThemeChoice(db, 'A')).toEqual({ theme: 'teal', appIcon: false });
+    await setThemeAppIcon(db, 'A', true);
+    await setColorTheme(db, 'A', 'unicorn');
+    expect(await getThemeChoice(db, 'A')).toEqual({ theme: 'unicorn', appIcon: true });
+    await setThemeAppIcon(db, 'A', false);
+    expect(await getThemeChoice(db, 'A')).toEqual({ theme: 'unicorn', appIcon: false });
   });
 });

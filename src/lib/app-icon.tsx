@@ -29,17 +29,25 @@ const SCALE: Record<IconKind, number> = { rounded: 1, square: 1, maskable: 0.78,
  * The tally marks as SVG on a 100×100 grid. The slash is cut out of the strokes with a
  * gap so the five marks stay distinct, even as a one-colour badge.
  */
-export function tallySvg(kind: IconKind, color: string = BRAND_TEAL): string {
+export function tallySvg(kind: IconKind, color: string | readonly string[] = BRAND_TEAL): string {
+  const stops = typeof color === 'string' ? [color] : color;
+  const gradient =
+    stops.length > 1
+      ? `<linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">${stops
+          .map((c, i) => `<stop offset="${(i / (stops.length - 1)).toFixed(3)}" stop-color="${c}"/>`)
+          .join('')}</linearGradient>`
+      : '';
+  const fill = stops.length > 1 ? 'url(#tile)' : stops[0];
   const s = SCALE[kind];
   const strokes = [24, 38, 52, 66]
     .map((x) => `<rect x="${x}" y="24" width="8" height="52" rx="4" fill="white"/>`)
     .join('');
   const slash = 'x1="17" y1="68" x2="83" y2="34" stroke-linecap="round"';
   const tile =
-    kind === 'badge' ? '' : `<rect width="100" height="100" rx="${kind === 'rounded' ? 22 : 0}" fill="${color}"/>`;
+    kind === 'badge' ? '' : `<rect width="100" height="100" rx="${kind === 'rounded' ? 22 : 0}" fill="${fill}"/>`;
   return (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">' +
-    '<defs><mask id="gap" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">' +
+    `<defs>${gradient}<mask id="gap" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">` +
     `<rect width="100" height="100" fill="white"/><line ${slash} stroke="black" stroke-width="17"/></mask></defs>` +
     tile +
     `<g transform="translate(50 50) scale(${s}) translate(-50 -50)">` +
@@ -54,13 +62,16 @@ export function tallySvg(kind: IconKind, color: string = BRAND_TEAL): string {
  * - `badge`: white marks on transparent, nothing else, for Android's alpha mask.
  */
 export function appIconArt(kind: IconKind, size: number, look: IconLook = DEFAULT_LOOK) {
-  const color = iconColor(look.color);
+  // A person's color theme (when they turned on "app icon too") replaces the tile color.
+  const stops = look.tile && look.tile.length > 0 ? look.tile : [iconColor(look.color)];
+  const color = stops[0]!;
+  const background = stops.length > 1 ? `linear-gradient(135deg, ${stops.join(', ')})` : color;
   if (look.style === 'image' && look.image && kind !== 'badge') {
     // The person's own picture, cropped to the tile (maskable keeps a margin of the tile color).
     const inset = kind === 'maskable' ? Math.round(size * 0.1) : 0;
     const radius = kind === 'rounded' ? Math.round(size * 0.22) : 0;
     return (
-      <div style={{ display: 'flex', width: size, height: size, background: color, borderRadius: radius, overflow: 'hidden', padding: inset }}>
+      <div style={{ display: 'flex', width: size, height: size, background, borderRadius: radius, overflow: 'hidden', padding: inset }}>
         <img src={look.image} width={size - inset * 2} height={size - inset * 2} style={{ objectFit: 'cover' }} alt="" />
       </div>
     );
@@ -75,7 +86,7 @@ export function appIconArt(kind: IconKind, size: number, look: IconLook = DEFAUL
           justifyContent: 'center',
           width: size,
           height: size,
-          background: kind === 'badge' ? 'transparent' : color,
+          background: kind === 'badge' ? 'transparent' : background,
           borderRadius: kind === 'rounded' ? Math.round(size * 0.22) : 0,
           color: 'white',
           fontSize: Math.round(size * 0.62 * scale * (kind === 'maskable' ? 0.85 : 1)),
@@ -87,7 +98,7 @@ export function appIconArt(kind: IconKind, size: number, look: IconLook = DEFAUL
       </div>
     );
   }
-  const src = `data:image/svg+xml;base64,${Buffer.from(tallySvg(kind, color)).toString('base64')}`;
+  const src = `data:image/svg+xml;base64,${Buffer.from(tallySvg(kind, stops)).toString('base64')}`;
   return <img src={src} width={size} height={size} alt="" />;
 }
 
@@ -107,7 +118,14 @@ export const ICON_STYLES = ['marks', 'letter', 'image'] as const;
 export type IconStyle = (typeof ICON_STYLES)[number];
 
 /** How the icon looks: tally marks, the app's first letter, or the person's own picture. */
-export type IconLook = { style: IconStyle; color: string; letter: string; image: string | null };
+export type IconLook = {
+  style: IconStyle;
+  color: string;
+  letter: string;
+  image: string | null;
+  /** Tile colors from the person's color theme, overriding `color` (one color or gradient stops). */
+  tile?: readonly string[];
+};
 
 export const DEFAULT_LOOK: IconLook = { style: 'marks', color: 'teal', letter: 'T', image: null };
 
@@ -122,11 +140,13 @@ export function iconLookFrom(env: Record<string, string | undefined>, name: stri
 }
 
 /**
- * The web app manifest. The original icon is the static PNGs in public/icons; a custom name's or
+ * The web app manifest. With `themeIcons` (a person's color theme on the app icon) the icons come from
+ * that theme's folder. The original icon is the static PNGs in public/icons; a custom name's or
  * look's icon (installer copies, bug #34) is drawn on request by /app-icons/<file>.
  */
-export function buildManifest(name: string, look: IconLook = DEFAULT_LOOK): MetadataRoute.Manifest {
-  const src = (icon: { src: string }) => (isDefaultLook(look) ? icon.src : icon.src.replace('/icons/', '/app-icons/'));
+export function buildManifest(name: string, look: IconLook = DEFAULT_LOOK, themeIcons?: string): MetadataRoute.Manifest {
+  const base = themeIcons ?? '/app-icons/';
+  const src = (icon: { src: string }) => (isDefaultLook(look) && !themeIcons ? icon.src : icon.src.replace('/icons/', base));
   const png = (icon: { src: string; size: number }) => ({ src: src(icon), sizes: `${icon.size}x${icon.size}`, type: 'image/png' });
   return {
     name,
@@ -135,12 +155,12 @@ export function buildManifest(name: string, look: IconLook = DEFAULT_LOOK): Meta
     start_url: '/',
     display: 'standalone',
     background_color: '#f4f5f7',
-    theme_color: iconColor(look.color),
+    theme_color: look.tile?.[0] ?? iconColor(look.color),
     icons: [
       { ...png(ICONS.any192), purpose: 'any' },
       { ...png(ICONS.any512), purpose: 'any' },
       { ...png(ICONS.maskable512), purpose: 'maskable' },
-      { src: '/apple-icon', sizes: '180x180', type: 'image/png' },
+      { src: themeIcons ? `${themeIcons}apple-180.png` : '/apple-icon', sizes: '180x180', type: 'image/png' },
     ],
   };
 }

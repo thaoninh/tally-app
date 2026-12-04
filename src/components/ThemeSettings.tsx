@@ -2,8 +2,8 @@
 
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, useTransition } from 'react';
-import { saveColorTheme } from '@/app/actions';
-import { swatchBackground, THEMES, type Theme, type ThemeKey } from '@/lib/themes';
+import { saveColorTheme, saveThemeAppIcon } from '@/app/actions';
+import { swatchBackground, themeIconBase, THEMES, type Theme, type ThemeKey } from '@/lib/themes';
 
 const MAIN = THEMES.filter((t) => !t.fun);
 const FUN = THEMES.filter((t) => t.fun);
@@ -12,9 +12,10 @@ const FUN = THEMES.filter((t) => t.fun);
  * Pick Tally's color theme. The choice shows right away (the wrapper's data-theme is switched in the
  * page) and is saved for this person on all their devices.
  */
-export function ThemeSettings({ theme }: { theme: ThemeKey }) {
+export function ThemeSettings({ theme, appIcon }: { theme: ThemeKey; appIcon: boolean }) {
   const router = useRouter();
   const [current, setCurrent] = useState<ThemeKey>(theme);
+  const [iconOn, setIconOn] = useState(appIcon);
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
   const [open, setOpen] = useState(false);
@@ -88,6 +89,20 @@ export function ThemeSettings({ theme }: { theme: ThemeKey }) {
 
   const funPick = FUN.find((t) => t.key === current);
 
+  const toggleIcon = (on: boolean) => {
+    setIconOn(on);
+    setError(null);
+    start(async () => {
+      const result = await saveThemeAppIcon(on);
+      if (!result.ok) {
+        setIconOn(!on);
+        setError(result.error);
+        return;
+      }
+      router.refresh();
+    });
+  };
+
   return (
     <fieldset>
       <legend className="text-sm font-medium">Color theme</legend>
@@ -127,6 +142,30 @@ export function ThemeSettings({ theme }: { theme: ThemeKey }) {
           {FUN.map(option)}
         </div>
       </details>
+      <label className="mt-3 flex cursor-pointer items-start gap-3 rounded-xl border border-line bg-surface px-3 py-2.5 text-sm">
+        <input
+          type="checkbox"
+          checked={iconOn}
+          disabled={pending}
+          onChange={(e) => toggleIcon(e.target.checked)}
+          className="mt-0.5 size-4 shrink-0 accent-[var(--accent)]"
+        />
+        <span className="min-w-0 flex-1">
+          <span className="font-medium">Use this theme for the app icon too</span>
+          <span className="mt-0.5 block text-xs text-muted">
+            The browser tab icon and the icon you get when you add Tally to your Home Screen.
+            {iconOn && ' On iPhone, an icon already on your Home Screen stays as it is: remove it and add Tally again to see the new one.'}
+          </span>
+        </span>
+        {/* eslint-disable-next-line @next/next/no-img-element -- a tiny drawn icon, not a photo */}
+        <img
+          src={`${themeIconBase(iconOn ? current : 'teal')}icon-192.png`}
+          alt=""
+          width={36}
+          height={36}
+          className="size-9 shrink-0 rounded-lg shadow-sm"
+        />
+      </label>
       {error && <p className="mt-2 text-sm text-neg" role="status">{error}</p>}
     </fieldset>
   );

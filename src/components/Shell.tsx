@@ -24,6 +24,7 @@ import { isActivePath } from '@/lib/nav';
 import { AskTallyButton } from './AskTally';
 import { ReportBugButton } from './BugReports';
 import { FeaturesProvider } from './Features';
+import { NavIcon } from './Loading';
 
 export const NAV = [
   { href: '/', label: 'Home', short: 'Home', icon: House, color: 'var(--color-accent)' },
@@ -132,7 +133,7 @@ export function Shell({
               aria-current={active(path, href) ? 'page' : undefined}
               className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-muted transition hover:bg-surface-2 hover:text-ink aria-[current=page]:bg-[color-mix(in_srgb,var(--nav)_14%,transparent)] aria-[current=page]:text-ink"
             >
-              <Icon className="size-5 text-[var(--nav)]" aria-hidden />
+              <NavIcon icon={Icon} className="size-5 text-[var(--nav)]" />
               {label}
               {href === '/transactions' && reviewCount > 0 && (
                 <span className="ml-auto rounded-full bg-warn-soft px-2 text-xs font-semibold text-warn">
@@ -148,7 +149,7 @@ export function Shell({
           aria-current={active(path, '/notifications') ? 'page' : undefined}
           className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-muted transition hover:bg-surface-2 hover:text-ink aria-[current=page]:bg-accent-soft aria-[current=page]:text-accent"
         >
-          <Bell className="size-5" aria-hidden />
+          <NavIcon icon={Bell} className="size-5" />
           Notifications
           <Badge n={unread} className="ml-auto" />
         </Link>
@@ -157,7 +158,7 @@ export function Shell({
           aria-current={active(path, '/settings') ? 'page' : undefined}
           className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-muted transition hover:bg-surface-2 hover:text-ink aria-[current=page]:bg-accent-soft aria-[current=page]:text-accent"
         >
-          <Settings className="size-5" aria-hidden />
+          <NavIcon icon={Settings} className="size-5" />
           Settings
         </Link>
         {bugs && (
@@ -167,7 +168,7 @@ export function Shell({
               aria-current={active(path, '/bugs') ? 'page' : undefined}
               className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-muted transition hover:bg-surface-2 hover:text-ink aria-[current=page]:bg-accent-soft aria-[current=page]:text-accent"
             >
-              <Bug className="size-5" aria-hidden />
+              <NavIcon icon={Bug} className="size-5" />
               Bug reports
             </Link>
             <ReportBugButton />
@@ -185,17 +186,17 @@ export function Shell({
           </Link>
           <span className="flex items-center gap-1">
             <HeaderLink href="/mortgages" label="Mortgages" color={navColor('/mortgages')} path={path} className="px-3 py-1.5 text-sm font-medium max-[419px]:px-2.5">
-              <Landmark className="size-4 text-[var(--nav)]" aria-hidden />
+              <NavIcon icon={Landmark} className="size-4 text-[var(--nav)]" />
               <span className="max-[419px]:sr-only">Mortgages</span>
             </HeaderLink>
             <HeaderLink href="/reports" label="Reports" color={navColor('/reports')} path={path}>
-              <BarChart3 className="size-5 text-[var(--nav)]" aria-hidden />
+              <NavIcon icon={BarChart3} className="size-5 text-[var(--nav)]" />
             </HeaderLink>
             <HeaderLink href="/income" label="Income" color={navColor('/income')} path={path}>
-              <Wallet className="size-5 text-[var(--nav)]" aria-hidden />
+              <NavIcon icon={Wallet} className="size-5 text-[var(--nav)]" />
             </HeaderLink>
             <HeaderLink href="/upcoming" label="Upcoming" color={navColor('/upcoming')} path={path}>
-              <CalendarClock className="size-5 text-[var(--nav)]" aria-hidden />
+              <NavIcon icon={CalendarClock} className="size-5 text-[var(--nav)]" />
             </HeaderLink>
             <HeaderLink
               href="/notifications"
@@ -203,12 +204,12 @@ export function Shell({
               color="var(--color-accent)"
               path={path}
             >
-              <Bell className="size-5" aria-hidden />
+              <NavIcon icon={Bell} className="size-5" />
               <Badge n={unread} className="absolute -right-0.5 top-0" />
             </HeaderLink>
             {bugs && <ReportBugButton compact />}
             <HeaderLink href="/settings" label="Settings" color="var(--color-accent)" path={path}>
-              <Settings className="size-5" aria-hidden />
+              <NavIcon icon={Settings} className="size-5" />
             </HeaderLink>
           </span>
         </header>
@@ -232,7 +233,7 @@ export function Shell({
               className="group relative flex flex-col items-center gap-0.5 py-2 text-[10px] font-medium text-muted aria-[current=page]:text-[var(--nav)] sm:text-[11px]"
             >
               <span className="rounded-full px-3 py-0.5 group-aria-[current=page]:bg-[color-mix(in_srgb,var(--nav)_16%,transparent)]">
-                <Icon className="size-6" aria-hidden />
+                <NavIcon icon={Icon} className="size-6" />
               </span>
               {short}
               {href === '/transactions' && reviewCount > 0 && (

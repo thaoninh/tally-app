@@ -14,7 +14,7 @@ import { googleLoginEnabled, household, requireUser } from '@/server/auth';
 import { listCategories, listRules, type CategoryRow } from '@/server/data';
 import { childrenOf, isTopLevelChoice, propertiesOf } from '@/lib/categories';
 import { recentEvents } from '@/server/events';
-import { getColorTheme, getNotificationPrefs, getPhoneNumber } from '@/server/mutations';
+import { getNotificationPrefs, getPhoneNumber, getThemeChoice } from '@/server/mutations';
 import { vapidPublicKey } from '@/server/notify';
 import { NotificationSettings } from '@/components/NotificationSettings';
 import { PasskeySettings } from '@/components/PasskeySettings';
@@ -42,14 +42,14 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
   const justConfirmed = (await searchParams).passkey === 'setup';
   const user = await requireUser();
   const db = await getDb();
-  const [categories, rules, phone, prefs, events, features, theme] = await Promise.all([
+  const [categories, rules, phone, prefs, events, features, { theme, appIcon }] = await Promise.all([
     listCategories(db),
     listRules(db),
     getPhoneNumber(db, user.id),
     getNotificationPrefs(db, user.id),
     recentEvents(db, 15),
     myFeatures(),
-    getColorTheme(db, user.id),
+    getThemeChoice(db, user.id),
   ]);
   return (
     <>
@@ -75,7 +75,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
         <div id="features" className="scroll-mt-20">
           <Section title="Features" color="var(--color-accent)" hint={`${features.size} of ${FEATURES.length} on · ${THEMES.find((t) => t.key === theme)?.label} theme`}>
             <div className="mb-4 border-b border-line pb-4">
-              <ThemeSettings theme={theme} />
+              <ThemeSettings theme={theme} appIcon={appIcon} />
             </div>
             <p className="mb-3 text-sm text-muted">
               Turn off the parts of Tally you don&apos;t use, and they leave your menus and pages. Nothing is

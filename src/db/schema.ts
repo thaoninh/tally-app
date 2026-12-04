@@ -344,6 +344,8 @@ export const userSettings = pgTable('user_settings', {
   disabledFeatures: text('disabled_features').array().notNull().default([]),
   /** Color theme from Settings → Features (keys in src/lib/themes.ts). Null is the default teal. */
   colorTheme: text('color_theme'),
+  /** Also color the app icon (browser tab, home screen) with the color theme. */
+  themeAppIcon: boolean('theme_app_icon').notNull().default(false),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 

@@ -1,0 +1,1 @@
+ALTER TABLE "user_settings" ADD COLUMN "theme_app_icon" boolean DEFAULT false NOT NULL;
