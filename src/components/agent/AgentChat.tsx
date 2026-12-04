@@ -1,8 +1,9 @@
 'use client';
 
 import { ArrowUp, Check, SquarePen } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { eventReader, type AgentEvent } from '@/lib/agent/events';
+import { followQuestion } from '@/lib/agent/scroll';
 import type { Panel } from '@/lib/agent/panels';
 import type { FeatureKey } from '@/lib/features';
 import type { ChatMessage } from '@/server/agent';
@@ -67,10 +68,20 @@ export function AgentChat({
   const last = bubbles.at(-1);
   const face: FaceState = busy ? 'work' : last?.face === 'speak' ? 'speak' : last?.face === 'off' ? 'off' : text ? 'listen' : 'idle';
 
-  // Keep the newest words in view while the answer is written.
-  useEffect(() => {
+  // Bug #36: a saved chat opens at its latest message. A new question follows its answer only until the
+  // question reaches the top, then the page holds still there; scrolling by hand stops the following.
+  const follow = useRef<string | null>(null);
+  useLayoutEffect(() => {
     const el = list.current;
     if (el) el.scrollTop = el.scrollHeight;
+  }, []);
+  useLayoutEffect(() => {
+    const el = list.current;
+    const q = follow.current && el?.querySelector<HTMLElement>(`[data-bubble="${follow.current}"]`);
+    if (!el || !q) return;
+    const { top, reached } = followQuestion(q.offsetTop, el.scrollHeight, el.clientHeight);
+    el.scrollTop = top;
+    if (reached) follow.current = null;
   }, [bubbles]);
 
   const patch = (key: string, change: (b: Bubble) => Bubble) => setBubbles((all) => all.map((b) => (b.key === key ? change(b) : b)));
@@ -105,6 +116,7 @@ export function AgentChat({
     setText('');
     setBusy(true);
     const key = `live${Date.now()}`;
+    follow.current = `${key}q`;
     setBubbles((all) => [
       ...all.map((b) => (b.face === 'speak' ? { ...b, face: 'idle' as const } : b)),
       { key: `${key}q`, role: 'user', text: q, steps: [], panels: [], cards: [], saved: [], face: 'idle' },
@@ -169,7 +181,14 @@ export function AgentChat({
         </div>
       </header>
 
-      <div ref={list} className="flex-1 overflow-y-auto" aria-live="polite" aria-busy={busy}>
+      <div
+        ref={list}
+        onWheel={() => (follow.current = null)}
+        onTouchMove={() => (follow.current = null)}
+        className="relative flex-1 overflow-y-auto"
+        aria-live="polite"
+        aria-busy={busy}
+      >
         <div className="mx-auto flex min-h-full max-w-3xl flex-col gap-4 px-4 py-5">
           {bubbles.length === 0 && (
             <div className="m-auto flex flex-col items-center py-8 text-center">
@@ -180,7 +199,7 @@ export function AgentChat({
           )}
           {bubbles.map((b) =>
             b.role === 'user' ? (
-              <p key={b.key} className="agent-in ml-auto max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-accent px-4 py-2.5 text-[15px] text-accent-ink">
+              <p key={b.key} data-bubble={b.key} className="agent-in ml-auto max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-accent px-4 py-2.5 text-[15px] text-accent-ink">
                 {b.text}
               </p>
             ) : (
