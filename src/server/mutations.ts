@@ -15,7 +15,8 @@ import {
 import { toE164 } from '@/lib/phone';
 import { formatHoldingSort, parseHoldingSort, type HoldingSort } from '@/lib/holding-groups';
 import { addProperty } from '@/db/defaults';
-import { enabledFeatures, featureChoices, type FeatureKey } from '@/lib/features';
+import { enabledFeatures, featureChoices, usableFeatures, type FeatureKey, type FeatureSetup } from '@/lib/features';
+import { featureSetup } from './feature-setup';
 import { clearSplits } from './receipts';
 import { ruleTextFor } from './rule-text';
 
@@ -312,18 +313,25 @@ export async function setHoldingsSort(db: Db, userId: string, sort: HoldingSort)
   return sort;
 }
 
-/** The features this person has on (Settings → Features). */
-export async function getFeatures(db: Db, userId: string): Promise<Set<FeatureKey>> {
+/**
+ * The features this person has on (Settings → Features). A feature this Tally can't have stays off
+ * whatever they chose: bug reporting on a copy made with the installer, Ask Tally and the Tally agent
+ * without a Gemini key.
+ */
+export async function getFeatures(db: Db, userId: string, setup: FeatureSetup = featureSetup()): Promise<Set<FeatureKey>> {
   const [row] = await db
     .select({ enabled: userSettings.enabledFeatures, disabled: userSettings.disabledFeatures })
     .from(userSettings)
     .where(eq(userSettings.userId, userId));
-  return enabledFeatures(row?.enabled, row?.disabled);
+  return usableFeatures(enabledFeatures(row?.enabled, row?.disabled), setup);
 }
 
-/** Saves which features this person has on; every other known feature is saved as off. Returns the on list. */
-export async function setFeatures(db: Db, userId: string, on: Iterable<string>): Promise<FeatureKey[]> {
-  const { enabled, disabled } = featureChoices(on);
+/**
+ * Saves which features this person has on; every other known feature is saved as off. A feature this
+ * Tally can't have (`featureBlock`) is never saved as on. Returns the on list.
+ */
+export async function setFeatures(db: Db, userId: string, on: Iterable<string>, setup: FeatureSetup = featureSetup()): Promise<FeatureKey[]> {
+  const { enabled, disabled } = featureChoices(usableFeatures(on, setup));
   const set = { enabledFeatures: enabled, disabledFeatures: disabled, updatedAt: new Date() };
   await db
     .insert(userSettings)

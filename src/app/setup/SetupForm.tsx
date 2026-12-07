@@ -1,9 +1,11 @@
 'use client';
 
 import { useEffect, useState, useTransition } from 'react';
+import { useRouter } from 'next/navigation';
 import { buttonClass } from '@/components/ui';
 import { authClient as auth } from '@/lib/auth-client';
 import { saveSetup, unlockSetup } from '@/app/setup-actions';
+import { keyFromHash } from '@/lib/setup-link';
 
 const field =
   'w-full rounded-xl border border-line bg-surface-2 px-3 py-2.5 text-base outline-none focus:border-accent sm:text-sm';
@@ -19,19 +21,31 @@ export function SetupForm({ unlocked: startUnlocked, defaultName }: { unlocked: 
   const [timeZone, setTimeZone] = useState('America/Los_Angeles');
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
+  const router = useRouter();
+
+  const tryKey = (value: string) => {
+    setError(null);
+    start(async () => {
+      const result = await unlockSetup(value);
+      if (result.ok) setUnlocked(true);
+      else setError(result.error);
+    });
+  };
 
   useEffect(() => {
     setTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Los_Angeles');
+    // The install page's Open Setup button brings the key after a # (bug #37): use it, and take it
+    // out of the address bar right away (through the router, which would otherwise put it back).
+    const fromLink = keyFromHash(window.location.hash);
+    if (!fromLink) return;
+    router.replace(window.location.pathname + window.location.search, { scroll: false });
+    setKey(fromLink);
+    if (!startUnlocked) tryKey(fromLink);
   }, []);
 
   const unlock = (event: React.FormEvent) => {
     event.preventDefault();
-    setError(null);
-    start(async () => {
-      const result = await unlockSetup(key);
-      if (result.ok) setUnlocked(true);
-      else setError(result.error);
-    });
+    tryKey(key);
   };
 
   const finish = (event: React.FormEvent) => {
@@ -60,9 +74,23 @@ export function SetupForm({ unlocked: startUnlocked, defaultName }: { unlocked: 
           onChange={(e) => setKey(e.target.value)}
           className={`${field} font-mono`}
         />
-        <p className="text-xs text-muted">The same key you pasted into Vercel. It’s also in the file the install page saved.</p>
         <button className={`${buttonClass.primary} w-full py-3`} disabled={pending}>{pending ? 'Checking…' : 'Continue'}</button>
         {error && <p className="text-sm text-neg" role="alert">{error}</p>}
+        <div className="rounded-xl bg-surface-2 p-3 text-sm">
+          <p className="font-medium">Where’s my setup key?</p>
+          <p className="mt-1 text-muted">It’s the same key you pasted into Vercel. Get it from either place:</p>
+          <ul className="mt-1 list-disc space-y-1 pl-5 text-muted">
+            <li>
+              <b className="text-ink">The install page</b>, in the browser you installed from: step 6 has it with a Copy button, and its
+              Open Setup button fills it in here for you.
+            </li>
+            <li>
+              <b className="text-ink">Vercel</b>: open your project, then Settings → Environment Variables → TALLY_SETUP_KEY, and click
+              the eye to show it.
+            </li>
+            <li>Or the file you downloaded on the install page, if you did.</li>
+          </ul>
+        </div>
       </form>
     );
   }

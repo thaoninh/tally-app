@@ -39,7 +39,8 @@ export type Step = {
 export const PLAID = {
   signup: 'https://dashboard.plaid.com/signup',
   keys: 'https://dashboard.plaid.com/developers/keys',
-  production: 'https://dashboard.plaid.com/overview/production',
+  /** The free trial's form ("Try for free"): real banks, 10 connections, Transactions and Investments included. */
+  trial: 'https://dashboard.plaid.com/trial-plan',
   companyProfile: 'https://dashboard.plaid.com/settings/company/profile',
   appProfile: 'https://dashboard.plaid.com/settings/company/app-branding',
   redirectUris: 'https://dashboard.plaid.com/developers/api',
@@ -61,10 +62,10 @@ export const STEPS: Step[] = [
     optional: false,
     auto: true,
     what:
-      'Plaid is how your app reads your banks. On Plaid’s Keys page, copy your client_id and your Production secret and paste them below. If Plaid hasn’t approved real banks yet, there is no Production secret: paste the Sandbox one for now and come back when Plaid emails you.',
+      'Plaid is how your app reads your banks. On Plaid’s Keys page, copy your client_id and your Production secret and paste them below. The Production secret appears once Plaid approves your free trial (step 1 of the install page; most are approved right away). Not approved yet? Paste the Sandbox secret for now and come back when Plaid emails you. Haven’t asked yet? On Plaid’s home page click “Try for free” and fill in the form: there are no products to pick.',
     links: [
       { label: 'Plaid: Keys', href: PLAID.keys },
-      { label: 'Plaid: request Production access', href: PLAID.production },
+      { label: 'Plaid: free trial form', href: PLAID.trial },
     ],
   },
   {
@@ -145,7 +146,7 @@ export const STEPS: Step[] = [
     optional: true,
     auto: true,
     what:
-      'Turns on the AI parts: Cash flow ideas, the News briefing, reading receipts, Ask and card lookups. Needs a Google account. Google’s free plan is enough; without it, each of those offers a prompt to copy into any AI app.',
+      'Turns on the AI parts: Cash flow ideas, the News briefing, reading receipts and card lookups, and lets you turn on Ask Tally and the Tally agent in Settings → Features (they can’t be turned on without a key). Needs a Google account. Google’s free plan is enough; without it, the other AI parts offer a prompt to copy into any AI app.',
     links: [{ label: 'Google AI Studio: API keys', href: GOOGLE.geminiKey }],
   },
   {

@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { notFound } from 'next/navigation';
 import { appName } from '@/lib/app-name';
 import { isSelfHosted } from '@/server/setup-key';
 import { BugComments, BugStatusControl, CopyFixCommand, DeleteBugButton, EditBugButton, ReportBugButton } from '@/components/BugReports';
@@ -20,6 +21,8 @@ const when = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', 
 
 export default async function BugsPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const me = await requireUser();
+  // A copy made with the installer has no bug reporting at all, so there is nothing to turn on.
+  if (isSelfHosted()) notFound();
   if (!(await myFeatures()).has('bugReports')) return <FeatureOff feature="bugReports" />;
   const params = await searchParams;
   const status = (BUG_STATUSES as readonly string[]).includes(params.status ?? '') ? (params.status as BugStatus) : undefined;

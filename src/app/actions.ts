@@ -65,7 +65,7 @@ import { checkReceipts, notifyUser, pushConfigured, sendToUser, syncAllAndNotify
 import { markAllNotificationsRead, markNotificationRead } from '@/server/inbox';
 import { resumePrediction, stopPrediction, upcomingPredictions } from '@/server/predictions';
 import { todayIso } from '@/lib/format';
-import { removePushDevice, saveNotificationPrefs, savePushDevice, setColorTheme, setFeatures, setThemeAppIcon } from '@/server/mutations';
+import { getFeatures, removePushDevice, saveNotificationPrefs, savePushDevice, setColorTheme, setFeatures, setThemeAppIcon } from '@/server/mutations';
 import { isFeatureKey } from '@/lib/features';
 import {
   accessTokenFor,
@@ -645,7 +645,10 @@ const bugEdit = z.object({
 
 export async function reportBug(input: z.infer<typeof bugInput>) {
   const user = await requireUser();
-  return run(async () => createBugReport(await getDb(), user.id, bugInput.parse(input)));
+  return run(async () => {
+    if (!(await getFeatures(await getDb(), user.id)).has('bugReports')) throw new Error('Bug reporting is turned off.');
+    return createBugReport(await getDb(), user.id, bugInput.parse(input));
+  });
 }
 
 export async function editBugReport(bugId: number, input: z.infer<typeof bugEdit>) {

@@ -16,22 +16,51 @@ export const FEATURES = [
     hint: 'Whether each credit card’s annual fee is covered by the benefits you used, with ideas from AI.',
     defaultOn: false,
   },
-  { key: 'bugReports', label: 'Bug reporting', hint: 'The Report a bug button and the Bug reports page.', defaultOn: true },
+  // Reports go to whoever builds this Tally, so a copy made with the installer doesn't have it.
+  { key: 'bugReports', label: 'Bug reporting', hint: 'The Report a bug button and the Bug reports page.', defaultOn: true, ownTallyOnly: true },
   {
     key: 'assistant',
     label: 'Ask Tally',
     hint: 'Type what to change, like “income of $400 on Nov 20”, and confirm what Tally fills in.',
     defaultOn: false,
+    needsGemini: true,
   },
   {
     key: 'agent',
     label: 'Tally agent',
     hint: 'Tally opens to a chat. Ask about your money and it answers with a short summary and the part of Tally to look at. Uses Gemini.',
     defaultOn: false,
+    needsGemini: true,
   },
 ] as const;
 
 export type FeatureKey = (typeof FEATURES)[number]['key'];
+type Feature = (typeof FEATURES)[number];
+
+/** What this Tally has: a Gemini key, and whether it is a copy made with the installer. */
+export type FeatureSetup = { gemini: boolean; selfHosted: boolean };
+
+/** Shown on a feature that can't be turned on until a Gemini API key is set up. */
+export const NEEDS_GEMINI = 'This feature can only be turned on once a Gemini API key is set up.';
+
+/** Whether this Tally offers the feature at all: copies made with the installer have no bug reporting. */
+export const isOffered = (f: Feature, setup: FeatureSetup): boolean => !(setup.selfHosted && 'ownTallyOnly' in f && f.ownTallyOnly);
+
+/** Why the feature can't be on here, or null when it can: not offered, or it needs a Gemini key that isn't set up. */
+export function featureBlock(f: Feature, setup: FeatureSetup): 'not-offered' | 'needs-gemini' | null {
+  if (!isOffered(f, setup)) return 'not-offered';
+  if ('needsGemini' in f && f.needsGemini && !setup.gemini) return 'needs-gemini';
+  return null;
+}
+
+/** The features Settings → Features lists on this Tally. */
+export const offeredFeatures = (setup: FeatureSetup): Feature[] => FEATURES.filter((f) => isOffered(f, setup));
+
+/** Only the features that can be on here: whatever a person chose, a blocked feature stays off. */
+export function usableFeatures(on: Iterable<string>, setup: FeatureSetup): Set<FeatureKey> {
+  const set = new Set(on);
+  return new Set(FEATURES.filter((f) => set.has(f.key) && featureBlock(f, setup) === null).map((f) => f.key));
+}
 
 const KEYS = new Set<string>(FEATURES.map((f) => f.key));
 

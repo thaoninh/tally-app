@@ -4,18 +4,23 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Install your own Tally</title>
-<meta name="description" content="Make your own private copy of Tally, a household money app, on free services. Step by step, with your progress saved.">
+<meta name="description" content="Make your own private copy of Tally, a household money app, on free services. Step by step, with pictures, and your progress saved.">
 <!--
-  The install page for Tally (bug #34). Published by .github/workflows/publish-public-copy.yml as
-  docs/index.html of the public repo, and served by GitHub Pages. Plain HTML: nothing to build, and
-  nothing leaves the browser except the links the person clicks. Progress (ticked steps, the app's
-  name, the setup key and the app's address) is kept in this browser's localStorage.
+  The install page for Tally (bug #34, rewritten for bug #37). Published by
+  .github/workflows/publish-public-copy.yml as docs/index.html of the public repo, and served by
+  GitHub Pages with the pictures in docs/guide/. Plain HTML: nothing to build, and nothing leaves the
+  browser except the links the person clicks. Progress (ticked steps, the app's name, the setup key
+  and the app's address) is kept in this browser's localStorage.
+
+  Every instruction here was walked through on fresh accounts on 2026-12-07, and each picture is that
+  run's own screen with the button to press boxed. When a service changes its screens, walk it again
+  and replace the picture (install/guide/).
 -->
 <style>
-  :root { --accent:#0f766e; --accent-soft:#ccfbf1; --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --bg:#f4f5f7; --surface:#fff; --warn:#a16207; --warn-soft:#fef9c3; --pos:#15803d; }
+  :root { --accent:#0f766e; --accent-soft:#ccfbf1; --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --bg:#f4f5f7; --surface:#fff; --warn:#a16207; --warn-soft:#fef9c3; --pos:#15803d; --mark:#ea580c; }
   * { box-sizing: border-box; }
   body { margin:0; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color:var(--ink); background:var(--bg); }
-  main { max-width: 720px; margin: 0 auto; padding: 24px 16px 64px; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 64px; }
   h1 { font-size: 28px; margin: 8px 0 4px; letter-spacing: -0.02em; }
   h2 { font-size: 17px; margin: 0; }
   p { margin: 8px 0; }
@@ -31,7 +36,6 @@
   .meta { display:flex; flex-wrap:wrap; gap:8px; align-items:center; font-size: 13px; color: var(--muted); margin-top: 2px; }
   .pill { border-radius: 99px; padding: 1px 8px; font-weight: 600; font-size: 12px; background: var(--bg); color: var(--muted); }
   .done .pill { background: #dcfce7; color: var(--pos); }
-  .wait { background: var(--warn-soft); color: var(--warn); }
   .row { display:flex; flex-wrap:wrap; gap:8px; margin-top: 10px; }
   a.btn, button { display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height: 44px; padding: 8px 16px; border-radius: 12px; font: inherit; font-size: 15px; font-weight: 600; cursor:pointer; text-decoration:none; border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
   a.btn.primary, button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -41,12 +45,29 @@
   label { font-weight: 600; font-size: 14px; display:block; margin-top: 10px; }
   .note { border-radius: 12px; padding: 10px 12px; font-size: 14px; margin-top: 10px; }
   .note.warn { background: var(--warn-soft); color: var(--warn); }
-  .note.ok { background: var(--accent-soft); color: var(--accent); }
+  .note.ok { background: var(--accent-soft); color: #115e59; }
   details > summary { list-style: none; cursor: pointer; }
   details > summary::-webkit-details-marker { display:none; }
-  ol.how { padding-left: 20px; margin: 8px 0; font-size: 15px; }
-  ol.how li { margin: 4px 0; }
   .ext::after { content: " ↗"; }
+  /* The numbered things to do inside a step, each with the screen it happens on. */
+  ol.how { list-style: none; counter-reset: how; padding: 0; margin: 12px 0 0; }
+  ol.how > li { counter-increment: how; position: relative; padding: 0 0 14px 36px; }
+  ol.how > li::before { content: counter(how); position: absolute; left: 0; top: 1px; width: 24px; height: 24px; border-radius: 99px; background: var(--mark); color: #fff; font-weight: 700; font-size: 13px; display: grid; place-items: center; }
+  ol.how > li > b:first-child { display: block; }
+  figure { margin: 8px 0 0; }
+  figure a { display: block; }
+  figure img { display: block; width: 100%; max-width: 560px; height: auto; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); }
+  figure img.small { max-width: 360px; }
+  figcaption { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .key-box { display: flex; gap: 8px; margin-top: 6px; }
+  .key-box input { flex: 1; min-width: 0; }
+  .stuck { border: 1px dashed var(--line); border-radius: 12px; padding: 4px 12px; margin-top: 4px; }
+  .stuck > summary { font-weight: 600; font-size: 14px; color: var(--warn); min-height: 40px; display: flex; align-items: center; }
+  .stuck dl { margin: 4px 0 8px; font-size: 14px; }
+  .stuck dt { font-weight: 600; margin-top: 8px; }
+  .stuck dd { margin: 2px 0 0; color: var(--muted); }
+  .step-inner { padding-left: 44px; }
+  @media (max-width: 600px) { .step-inner { padding-left: 0; } ol.how > li { padding-left: 32px; } .card { padding: 14px; } }
   footer { margin-top: 32px; font-size: 13px; color: var(--muted); }
 </style>
 </head>
@@ -58,15 +79,14 @@
 
   <section class="card">
     <h2>Before you start</h2>
-    <p class="muted" style="margin-top:4px">Total: <b>about 40 minutes of your time</b>, plus waiting for Plaid to approve real bank connections (usually a few hours, sometimes 1–2 days). You can stop at any step and come back: your progress is saved in this browser.</p>
+    <p class="muted" style="margin-top:4px">Total: <b>about 40 minutes</b>, best on a laptop or desktop. You can stop at any step and come back: your progress is saved in this browser. Each step below shows a picture of every screen you’ll see, with the button to press <b style="color:var(--mark)">boxed in orange</b>.</p>
+    <p style="margin-bottom:0"><b>Have these ready:</b></p>
     <ul class="need">
-      <li><b>An email address.</b> Any email works, including Gmail.</li>
-      <li><b>A GitHub account</b> (free): it keeps your copy of the code.</li>
-      <li><b>A Vercel account</b> (free): it runs your app and its database. You can sign up with GitHub.</li>
-      <li><b>A Plaid account</b> (free trial, up to 20 bank connections): how your app reads your banks.</li>
-      <li><b>Optional:</b> a Google account for the free AI features and for “Sign in with Google”.</li>
+      <li><b>An email address</b> (a Google account makes signing up quickest).</li>
+      <li><b>Your mobile phone.</b> Vercel texts you a code to check it’s you.</li>
+      <li><b>Your legal name, home address, date of birth and phone number.</b> Plaid asks for them before it lets your app read your banks.</li>
     </ul>
-    <p class="muted">The things only you can do: create these accounts, accept their terms, tell Plaid about your use, and sign in to your banks. Everything else is done for you. Links open in a new tab, so this page stays open.</p>
+    <p class="muted">You’ll make three free accounts: <b>Plaid</b> (reads your banks, free for up to 10 connections), <b>GitHub</b> (keeps your copy of the code) and <b>Vercel</b> (runs your app and its database). Nothing asks for a card. Links open in a new tab, so this page stays open: come back to this tab after each step.</p>
   </section>
 
   <div class="bar" role="progressbar" aria-label="Install progress"><div id="bar"></div></div>
@@ -76,7 +96,7 @@
 
   <section class="card" id="continue" hidden>
     <h2>Carry on in your app</h2>
-    <p>From here, your app keeps track of the rest (Plaid profile, connecting banks, your household, Face ID, notifications), on any device you sign in from.</p>
+    <p>From here, your app keeps track of the rest (Plaid keys and profile, connecting banks, your household, Face ID, notifications), on any device you sign in from.</p>
     <div class="row"><a class="btn primary ext" id="open-getting-started" target="_blank" rel="noopener noreferrer">Open Getting started</a></div>
   </section>
 
@@ -111,63 +131,121 @@
       'project-name': slug(state.name),
       'repository-name': slug(state.name),
       env: 'TALLY_SETUP_KEY',
-      envDescription: 'Paste the setup key from step 4 of the install page.',
+      envDescription: 'Paste the setup key from the install page (step 5 has a Copy button).',
       envLink: PAGE,
       stores: JSON.stringify([{ type: 'integration', integrationSlug: 'neon', productSlug: 'neon', protocol: 'storage' }]),
     });
     return 'https://vercel.com/new/clone?' + p.toString();
   };
+  // Setup reads the key from after the # and fills it in. What's after a # never leaves the
+  // browser: it isn't sent to the app's server, nor to anyone as a referrer.
+  const setupUrl = () => `${state.appUrl}/setup?name=${encodeURIComponent(state.name || 'Tally')}#key=${encodeURIComponent(state.key)}`;
+
+  const escapeHtml = (s) => String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  /** A screen from the walk-through, with the thing to press boxed. Tap for full size. */
+  const pic = (file, alt, small) => `<figure><a href="guide/${file}.jpg" target="_blank" rel="noopener"><img src="guide/${file}.jpg" alt="${escapeHtml(alt)}" loading="lazy" ${small ? 'class="small"' : ''}></a></figure>`;
+  /** One thing to do: a short bold line, then what it looks like. */
+  const todo = (what, more = '', picture = '') => `<li><b>${what}</b>${more ? `<span>${more}</span>` : ''}${picture}</li>`;
+  /** The setup key with a Copy button, wherever it has to be pasted. */
+  const keyBox = (id) => `<div class="key-box"><input class="mono" readonly value="${escapeHtml(state.key)}" aria-label="Your setup key" id="key-${id}"><button type="button" data-copy-key="${id}">Copy</button></div>`;
+  const stuck = (items) => `<details class="stuck"><summary>Stuck? Click here</summary><dl>${items.map(([q, a]) => `<dt>${q}</dt><dd>${a}</dd>`).join('')}</dl></details>`;
 
   const STEPS = [
     {
-      key: 'plaid', minutes: 10, wait: true, title: 'Sign up for Plaid and ask for real-bank access',
-      body: () => `<p>Do this first: Plaid reviews it while you do the other steps.</p>
-        <ol class="how"><li>Sign up (free). Choose the free trial when asked.</li>
-        <li>On the Production page, request access. Say it’s for <i>personal budgeting for my household</i>, with Transactions and Investments.</li>
-        <li>Plaid emails you when it’s approved. Carry on meanwhile.</li></ol>`,
-      links: [['Plaid: sign up', 'https://dashboard.plaid.com/signup'], ['Plaid: request Production', 'https://dashboard.plaid.com/overview/production']],
+      key: 'plaid', minutes: 10, title: 'Make a free Plaid account',
+      intro: 'Plaid is the service that lets your app read your banks. You only make the account and ask for the free trial here: you’ll copy its keys into your app at the end.',
+      body: () => `<ol class="how">
+        ${todo('Click the green “Plaid: sign up” button above. Pick <i>Personal use</i>, then Next.', '', pic('plaid-1-personal-use', 'How will you use Plaid? Personal use, then Next'))}
+        ${todo('Sign up with Google, or type your email and make a password.', '', pic('plaid-2-account', 'Create your account: Sign up with Google, or email'))}
+        ${todo('“Create new team”: for Use case pick <i>Personal finances</i>.', 'Tick “I’m not a robot” and click Create team.', pic('plaid-3-team', 'Create new team: Use case, Personal finances'))}
+        ${todo('On Plaid’s home page, click <i>Try for free</i> in the Free trial box.', 'If you don’t see it, use the “Plaid: free trial” button above.', pic('plaid-4-try-free', 'Plaid home: Free trial, Try for free'))}
+        ${todo('Fill in “Your info”: where you live, your address, then click Save.', 'Plaid needs your real legal name, address, phone and date of birth.', pic('plaid-5-your-info', 'Try for free: where are you located, your address'))}
+        ${todo('For <i>Website</i>, any page about you works.', 'No website? Paste your GitHub page (you make it in step 2, so come back to this), or your LinkedIn. Then Save.', pic('plaid-6-website', 'Website box, then Save'))}
+        ${todo('Open “Agreements”, tick all four boxes, click Save, then <i>Submit</i> at the top right.', '', pic('plaid-7-agreements', 'Agreements: tick all four, Save, then Submit'))}
+        ${todo('Nothing else to pick.', '“What’s included” already lists <i>Transactions</i> and <i>Investments</i>, the two Tally uses. You don’t choose products anywhere.', pic('plaid-8-included', 'What’s included: Transactions and Investments are already there'))}
+      </ol>
+      <div class="note ok">Most accounts are approved right away. If Plaid says it needs to review yours, it emails you, often within a day. Carry on with step 2 meanwhile: you won’t need Plaid again until your app is running.</div>
+      ${stuck([
+        ['It asks me to choose products, or for a “Production” request.', 'You’re on an older page. Use the “Plaid: free trial” button at the top of this step: the free trial already includes everything Tally needs.'],
+        ['It wants a company name.', 'Use your own name. Tally is for your household; that’s what Plaid’s “Personal use” is for.'],
+        ['I don’t have a website.', 'Paste your GitHub page, for example https://github.com/your-name (you make it in step 2). Plaid only needs it for a few banks (American Express, Capital One, PNC, Truist).'],
+      ])}`,
+      links: [['Plaid: sign up', 'https://dashboard.plaid.com/signup', 'primary'], ['Plaid: free trial', 'https://dashboard.plaid.com/trial-plan']],
     },
     {
       key: 'github', minutes: 2, title: 'Make a GitHub account (skip if you have one)',
-      body: () => `<p>GitHub keeps your copy of the code. Vercel puts it there for you in step 5.</p>`,
-      links: [['GitHub: sign up', 'https://github.com/signup']],
+      intro: 'GitHub keeps your copy of Tally’s code. You never have to open it: Vercel puts your copy there for you in step 5.',
+      body: () => `<ol class="how">
+        ${todo('Click the green “GitHub: sign up” button above, then <i>Continue with Google</i>, or fill in email, password and a username.', '', pic('github-1-signup', 'Sign up for GitHub: Continue with Google', true))}
+        ${todo('Click <i>Create account</i>.', 'GitHub may show a small puzzle to check you’re a person, and email you a code. Then you land on GitHub’s home page: you’re done here.')}
+      </ol>`,
+      links: [['GitHub: sign up', 'https://github.com/signup', 'primary']],
     },
     {
-      key: 'vercel', minutes: 2, title: 'Make a Vercel account (skip if you have one)',
-      body: () => `<p>Vercel runs your app and its database, free. Choose <i>Continue with GitHub</i> and the Hobby plan.</p>`,
-      links: [['Vercel: sign up', 'https://vercel.com/signup']],
+      key: 'vercel', minutes: 3, title: 'Make a Vercel account (skip if you have one)',
+      intro: 'Vercel runs your app and its database, free.',
+      body: () => `<ol class="how">
+        ${todo('Click the green “Vercel: sign up” button above, then <i>Continue with GitHub</i>.', '', pic('vercel-1-signup', 'Vercel sign up: Continue with GitHub'))}
+        ${todo('GitHub asks if Vercel may use your account: click <i>Authorize Vercel</i>.', '', pic('vercel-2-authorize', 'GitHub: Authorize Vercel'))}
+        ${todo('Type your mobile number, click Continue, then type the code Vercel texts you.', '', pic('vercel-3-phone', 'Vercel verification: your phone number'))}
+        ${todo('Choose a Plan: click <i>I’m working on personal projects</i> (Hobby). Type any team name, for example your family name, then Continue.', 'Watch out: Vercel picks “commercial projects” (Pro, a paid plan’s trial) for you. Hobby is free.', pic('vercel-4-hobby', 'Choose a Plan: personal projects (Hobby), team name', true))}
+        ${todo('Vercel then shows “Start Building” and “Import Git Repository”. Don’t click anything there.', 'Come back to this tab and go to step 4.')}
+      </ol>`,
+      links: [['Vercel: sign up', 'https://vercel.com/signup', 'primary']],
     },
     {
       key: 'key', minutes: 1, title: 'Name your app and save your setup key',
       body: () => `<label for="name">Your app’s name</label>
         <input id="name" maxlength="30" placeholder="Tally" value="${escapeHtml(state.name)}">
-        <p class="muted">It shows on the home screen and in the app’s address (for example <b>${slug(state.name)}.vercel.app</b>, if that’s free). You can change it later.</p>
-        <label for="key">Your setup key</label>
-        <input id="key" class="mono" readonly value="${escapeHtml(state.key)}" aria-describedby="key-note">
-        <div class="row"><button type="button" id="copy-key">Copy</button><button type="button" id="download-key">Download as a file</button></div>
-        <div class="note warn" id="key-note">This key is the master key to your app: anyone with it and your app’s address could set it up before you. Keep it in your password manager or the downloaded file, and share it with no one. You paste it twice: into Vercel (step 5) and into your app (step 6).</div>`,
+        <p class="muted">It shows on your phone’s home screen. You can change it later.</p>
+        <label for="key-key">Your setup key</label>
+        ${keyBox('key')}
+        <div class="row"><button type="button" id="download-key">Download as a file</button></div>
+        <div class="note warn" id="key-note">This key is made for you and only for your app. It’s the master key to your app: share it with no one. Save it in your password manager or with Download. You don’t have to copy it now: this page keeps it, and steps 5 and 6 show it again with a Copy button.</div>`,
     },
     {
-      key: 'deploy', minutes: 8, title: 'Make your app on Vercel',
-      body: () => `<ol class="how"><li>Click the button below and sign in to Vercel.</li>
-        <li>Pick your GitHub account and keep the suggested repository name. Leave it <b>private</b>.</li>
-        <li>When it asks to add <b>Neon</b> (the database), accept, choose the free plan and the region nearest you.</li>
-        <li>Paste your setup key into <b>TALLY_SETUP_KEY</b>, then click <b>Deploy</b>. Building takes about 3 minutes.</li>
-        <li>If it stays on “Preparing deployment” for more than 2 minutes, open your project on Vercel, go to <b>Deployments</b>, click <b>…</b> → <b>Create Deployment</b>, type <b>main</b> and click <b>Deploy to Production</b>. When that build finishes, your address is under <b>Domains</b> on the project page.</li>
-        <li>When it says Congratulations, copy your app’s address (it ends in <i>.vercel.app</i>) into step 6.</li></ol>`,
+      key: 'deploy', minutes: 10, title: 'Make your app on Vercel',
+      intro: 'This copies Tally into your GitHub, makes its database and starts your app. Keep this tab open: you’ll paste your setup key and come back for your app’s address.',
+      body: () => `<ol class="how">
+        ${todo('Click the green “Deploy to Vercel” button above.', 'Sign in to Vercel if it asks.')}
+        ${todo('Under Git Providers, click <i>GitHub</i>.', '', pic('deploy-1-github', 'New Project: Git Providers, GitHub'))}
+        ${todo('Click the <i>Git Scope</i> box, then <i>Add GitHub Scope</i>.', 'A GitHub window opens: leave “All repositories” picked and click <i>Install</i>. It closes by itself. (Already used Vercel with GitHub? Your name is in the list: just pick it.)', pic('deploy-2-scope', 'Git Scope: Add GitHub Scope'))}
+        ${todo('Your GitHub name is now in Git Scope. Keep the repository name and click <i>Create</i>.', '', pic('deploy-3-create', 'Git Scope shows your GitHub name; Create'))}
+        ${todo('Next to <i>Neon</i> (your app’s database), click <i>Add</i>.', '', pic('deploy-4-neon-add', 'Add Products: Neon, Add'))}
+        ${todo('Click <i>Accept and Create</i>.', '', pic('deploy-5-accept', 'Neon: Accept and Create'))}
+        ${todo('Pick the region nearest you, <u>turn off</u> <i>Managed Better Auth</i>, and keep the <i>Free</i> plan. Click Continue.', 'Managed Better Auth must be off: Tally has its own sign-in, and with it on, Tally’s sign-in stops working.', pic('deploy-6-neon-settings', 'Neon settings: region, Managed Better Auth off, Free'))}
+        ${todo('Check that Managed Better Auth says <i>False</i>, then click <i>Create</i>.', '', pic('deploy-7-create', 'Neon: Managed Better Auth False, Create'))}
+        ${todo('When it says “Your Neon database is ready to use”, click <i>Done</i>.', '', pic('deploy-8-done', 'Your Neon database is ready to use: Done'))}
+        ${todo('Copy your setup key and paste it into the <i>Value</i> box next to TALLY_SETUP_KEY. Click <i>Deploy</i>.', keyBox('deploy'), pic('deploy-9-key', 'Environment Variables: paste your setup key, then Deploy'))}
+        ${todo('If Vercel asks you to verify, click <i>Send Code</i>, then type the 6-digit code it emails you.', '', pic('deploy-10-email-code', 'Verify Your Identity: Send Code'))}
+        ${todo('Wait about 3 minutes. When it says <i>Deployed to Production</i>, click <i>Continue to Project</i>.', '', pic('deploy-11-deployed', 'Deployed to Production: Continue to Project'))}
+        ${todo('Your app’s address is under <i>Domains</i>. Copy it and paste it into step 6 below.', 'It ends in .vercel.app, for example tally-test-psi.vercel.app. Not the long one under “Deployment”.', pic('deploy-12-domains', 'Project page: your address under Domains'))}
+      </ol>
+      ${stuck([
+        ['The Git Scope list is empty.', 'Click <i>Add GitHub Scope</i> (picture 3). It installs Vercel on your GitHub account. If no window opened, your browser blocked it: allow pop-ups for vercel.com and try again.'],
+        ['It says the repository name is taken.', 'Add something to the name, for example your family name, then Create.'],
+        ['Neon asks me to pay.', 'Pick the <i>Free</i> plan (picture 7). It needs no card.'],
+        ['I left Managed Better Auth on.', 'Open your project on Vercel → Settings → Environment Variables. Delete any whose name starts with <b>BETTER_AUTH</b> (Tally makes its own), then go to Deployments, click <i>…</i> on the top one → <i>Redeploy</i>.'],
+        ['It stays on “Preparing deployment” for more than 2 minutes.', 'Open your project on Vercel, go to <i>Deployments</i>, click <i>…</i> → <i>Create Deployment</i>, type <b>main</b> and click <i>Deploy to Production</i>. When that build finishes, your address is under <i>Domains</i> on the project page.'],
+        ['I closed the page before copying the address.', 'Go to vercel.com, open your project (it has your app’s name), and the address is under <i>Domains</i>.'],
+      ])}`,
       links: () => (state.key ? [['Deploy to Vercel', deployUrl(), 'primary']] : []),
       needs: () => (state.key ? '' : 'Do step 4 first: the button needs your setup key.'),
     },
     {
       key: 'setup', minutes: 5, title: 'Open your app and finish Setup',
-      body: () => `<label for="app-url">Your app’s address</label>
-        <input id="app-url" inputmode="url" placeholder="https://${slug(state.name)}.vercel.app" value="${escapeHtml(state.appUrl)}">
-        <p class="muted">Setup asks for your setup key once more, then your name, email, a password and who else in your household may sign in.</p>`,
-      links: () => (state.appUrl ? [['Open Setup', `${state.appUrl}/setup?name=${encodeURIComponent(state.name || 'Tally')}`, 'primary']] : []),
+      body: () => `<label for="app-url">Your app’s address (from Domains, step 5)</label>
+        <input id="app-url" inputmode="url" placeholder="for example https://your-app.vercel.app" value="${escapeHtml(state.appUrl)}">
+        ${state.appUrl ? `<div class="row"><a class="btn primary ext" href="${escapeHtml(setupUrl())}" target="_blank" rel="noopener noreferrer">Open Setup</a></div>
+        <ol class="how">
+          ${todo('Click the green “Open Setup” button.', 'Setup opens with your setup key already filled in.')}
+          ${todo('Type your first name, email and a password (10 or more characters).', 'Add the emails of anyone else in your household who should sign in, or leave it empty. Click <i>Create my account</i>.')}
+          ${todo('You land on Getting started in your app: it walks you through the rest.')}
+        </ol>
+        <p class="muted" style="margin-bottom:0">Setup asks for the key? Copy it here:</p>${keyBox('setup')}`
+        : `<p class="muted">Paste the address and press Enter (or tap outside the box). The Open Setup button then appears here.</p>`}`,
     },
   ];
-
-  const escapeHtml = (s) => String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
   function render() {
     const list = document.getElementById('steps');
@@ -181,16 +259,18 @@
       li.id = 'step-' + s.key;
       const links = typeof s.links === 'function' ? s.links() : s.links || [];
       const needs = s.needs ? s.needs() : '';
-      const status = done ? 'Done' : s.wait && state.done[s.key + '-started'] ? 'Waiting for Plaid' : 'To do';
+      const buttons = links.length ? `<div class="row">${links.map(([label, href, kind]) => `<a class="btn ${kind || ''} ext" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`).join('')}</div>` : '';
       li.innerHTML = `<details ${done ? '' : 'open'}><summary class="step">
           <span class="num" aria-hidden="true">${done ? '✓' : i + 1}</span>
-          <span class="step-body"><h2>${s.title}</h2>
-          <span class="meta"><span class="pill ${status === 'Waiting for Plaid' ? 'wait' : ''}">${status}</span>about ${s.minutes} min${s.wait ? ' + Plaid’s review' : ''}</span></span>
+          <span class="step-body"><h2>${i + 1}. ${s.title}</h2>
+          <span class="meta"><span class="pill">${done ? 'Done' : 'To do'}</span>about ${s.minutes} min</span></span>
         </summary>
-        <div style="padding-left:44px">${s.body()}
+        <div class="step-inner">
+          ${s.intro ? `<p>${s.intro}</p>` : ''}
+          ${buttons}
           ${needs ? `<div class="note warn">${needs}</div>` : ''}
-          ${links.length ? `<div class="row">${links.map(([label, href, kind]) => `<a class="btn ${kind || ''} ext" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`).join('')}</div>` : ''}
-          <div class="row"><button type="button" class="${done ? 'ghost' : 'primary'}" data-done="${s.key}">${done ? 'Mark not done' : 'Done'}</button></div>
+          ${s.body()}
+          <div class="row"><button type="button" class="${done ? 'ghost' : 'primary'}" data-done="${s.key}">${done ? 'Mark not done' : `Done with step ${i + 1}`}</button></div>
         </div></details>`;
       list.appendChild(li);
     });
@@ -206,25 +286,31 @@
     wire();
   }
 
+  /** The step to show after `key` is ticked: the next one not done after it, else the first one not done. */
+  const nextAfter = (key) => {
+    const at = STEPS.findIndex((s) => s.key === key);
+    const open = (s) => !state.done[s.key];
+    return STEPS.slice(at + 1).find(open) || STEPS.find(open);
+  };
+
   function wire() {
     document.querySelectorAll('[data-done]').forEach((b) => b.addEventListener('click', () => {
       const k = b.getAttribute('data-done');
       if (k === 'key' && !state.keySaved && !state.done[k]) {
-        if (!confirm('Have you saved your setup key (copied into your password manager, or downloaded)? Without it you would have to start again.')) return;
+        if (!confirm('Have you saved your setup key (in your password manager, or downloaded)? This page keeps it too, but only in this browser.')) return;
       }
       if (state.done[k]) delete state.done[k]; else state.done[k] = new Date().toISOString();
       save(); render();
-      const next = STEPS.find((s) => !state.done[s.key]);
-      if (next && state.done[k]) document.getElementById('step-' + next.key)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const next = state.done[k] && nextAfter(k);
+      if (next) document.getElementById('step-' + next.key)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }));
-    document.querySelectorAll('#step-plaid a').forEach((a) => a.addEventListener('click', () => { state.done['plaid-started'] = state.done['plaid-started'] || new Date().toISOString(); save(); }));
+    document.querySelectorAll('[data-copy-key]').forEach((b) => b.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(state.key); b.textContent = 'Copied'; state.keySaved = true; save(); }
+      catch { document.getElementById('key-' + b.getAttribute('data-copy-key'))?.select(); b.textContent = 'Press Ctrl+C / ⌘C'; }
+      setTimeout(() => { b.textContent = 'Copy'; }, 3000);
+    }));
     const name = document.getElementById('name');
     if (name) name.addEventListener('change', () => { state.name = name.value.trim().slice(0, 30); save(); render(); });
-    const copy = document.getElementById('copy-key');
-    if (copy) copy.addEventListener('click', async () => {
-      try { await navigator.clipboard.writeText(state.key); copy.textContent = 'Copied'; state.keySaved = true; save(); }
-      catch { document.getElementById('key').select(); copy.textContent = 'Press Ctrl+C / ⌘C'; }
-    });
     const dl = document.getElementById('download-key');
     if (dl) dl.addEventListener('click', () => {
       const text = `Setup key for ${state.name || 'Tally'} (keep it private)\n\n${state.key}\n\nPaste it into Vercel as TALLY_SETUP_KEY and into your app's Setup page.\nInstall page: ${PAGE}\n`;
@@ -238,8 +324,9 @@
     const url = document.getElementById('app-url');
     if (url) url.addEventListener('change', () => {
       const v = cleanUrl(url.value);
-      if (url.value.trim() && !v) { alert('That doesn’t look like your app’s address. It looks like https://your-app.vercel.app'); return; }
+      if (url.value.trim() && !v) { alert('That doesn’t look like your app’s address. It looks like https://your-app.vercel.app: copy it from Domains on your project’s page on Vercel.'); return; }
       state.appUrl = v; save(); render();
+      document.getElementById('step-setup')?.scrollIntoView({ block: 'start' });
     });
   }
 

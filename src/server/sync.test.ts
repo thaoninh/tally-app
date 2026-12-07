@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { addProperty } from '@/db/defaults';
 import { categories, plaidItems } from '@/db/schema';
 import { cardBenefitName, guessCategory, matchFlags, matchRule, plaidCategoryName } from './categorize';
 import { flows, listHoldings, listTransactions, netWorthByMonth, reviewCount } from './data';
@@ -144,7 +145,7 @@ describe('bank sync', () => {
     await connectItem(db, fake.port, 'public-bank', 'banking', opts);
     const pending = (await byName(db)).get('HARDWARE STORE')!;
     expect(pending.pending).toBe(true);
-    const repairs = await categoryId(db, 'Property 2/Repairs & maintenance');
+    const repairs = await categoryId(db, 'Property 1/Repairs & maintenance');
     await setTransactionCategory(db, pending.id, repairs, false);
     await updateTransaction(db, pending.id, { notes: 'Faucet at the rental' });
 
@@ -206,6 +207,7 @@ describe('bank sync', () => {
 
   it('keeps each property apart and never files a bill under a property by name', async () => {
     const db = await testDb();
+    await addProperty(db, 'Property 2', 101);
     const fake = createFakePlaid();
     fake.add(
       tx({

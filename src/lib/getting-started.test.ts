@@ -57,6 +57,12 @@ describe('Getting started checklist', () => {
     expect(list.optionalMinutesLeft).toBeGreaterThan(0);
   });
 
+  it('sends people to Plaid’s free trial form, not the old Production request page (bug #37)', () => {
+    const links = STEPS.find((s) => s.key === 'plaid-keys')!.links.map((l) => l.href);
+    expect(links).toContain('https://dashboard.plaid.com/trial-plan');
+    expect(links.some((href) => href.includes('/overview/production'))).toBe(false);
+  });
+
   it('only links that leave the app open in a new tab', () => {
     expect(isExternal('https://dashboard.plaid.com/developers/keys')).toBe(true);
     expect(isExternal('/accounts')).toBe(false);

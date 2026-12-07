@@ -47,6 +47,10 @@ const addDays = (iso: string, days: number) => {
   return d.toISOString().slice(0, 10);
 };
 
+// A new Tally starts with one property; the demo household has a second rental.
+const { addProperty } = await import('../src/db/defaults');
+await addProperty(db, 'Property 2', 101);
+
 const categoryRows = await db.select().from(schema.categories);
 const cat = (name: string) => {
   // "Property 1/Rent" picks a type under an investment property.

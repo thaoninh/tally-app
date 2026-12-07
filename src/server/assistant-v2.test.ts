@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accounts, bugReports, categories, holdingOverrides, holdings, homeDetails, manualHoldings, securities, transactions, user, watchlist } from '@/db/schema';
 import { askTally, confirmTally, undoTally, type Card, type Reader } from './assistant';
 import { pickOne } from './assistant/shared';
@@ -7,6 +7,10 @@ import { getPlan } from './forecast';
 import { createMortgage, listMortgages } from './loans';
 import { setFeatures } from './mutations';
 import { testDb } from './test-db';
+
+// These features can only be on once a Gemini key is set up; the tests fake every Gemini answer.
+beforeEach(() => vi.stubEnv('GEMINI_API_KEY', 'test-key'));
+afterEach(() => vi.unstubAllEnvs());
 
 // A Friday.
 const today = '2026-12-04';

@@ -20,7 +20,8 @@ import { NotificationSettings } from '@/components/NotificationSettings';
 import { PasskeySettings } from '@/components/PasskeySettings';
 import { FeatureSettings } from '@/components/FeatureSettings';
 import { ThemeSettings } from '@/components/ThemeSettings';
-import { FEATURES } from '@/lib/features';
+import { featureBlock, offeredFeatures } from '@/lib/features';
+import { featureSetup } from '@/server/feature-setup';
 import { THEMES } from '@/lib/themes';
 import { myFeatures } from '@/server/features';
 import { HouseholdSettings, IdentitySettings } from '@/components/SelfHostSettings';
@@ -51,6 +52,8 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
     myFeatures(),
     getThemeChoice(db, user.id),
   ]);
+  const setup = featureSetup();
+  const offered = offeredFeatures(setup);
   return (
     <>
       <PageHeader title="Settings" subtitle={`Signed in as ${user.email}`} actions={<SignOutButton />} />
@@ -73,7 +76,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           </>
         )}
         <div id="features" className="scroll-mt-20">
-          <Section title="Features" color="var(--color-accent)" hint={`${features.size} of ${FEATURES.length} on · ${THEMES.find((t) => t.key === theme)?.label} theme`}>
+          <Section title="Features" color="var(--color-accent)" hint={`${features.size} of ${offered.length} on · ${THEMES.find((t) => t.key === theme)?.label} theme`}>
             <div className="mb-4 border-b border-line pb-4">
               <ThemeSettings theme={theme} appIcon={appIcon} />
             </div>
@@ -81,7 +84,11 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
               Turn off the parts of Tally you don&apos;t use, and they leave your menus and pages. Nothing is
               deleted, and you can turn them back on here any time. These choices are yours alone.
             </p>
-            <FeatureSettings enabled={[...features]} />
+            <FeatureSettings
+              enabled={[...features]}
+              features={offered.map((f) => ({ key: f.key, label: f.label, hint: f.hint, needsGemini: featureBlock(f, setup) === 'needs-gemini' }))}
+              geminiHelp={isSelfHosted() ? { href: '/getting-started#gemini', label: 'Add a Gemini key in Getting started' } : null}
+            />
           </Section>
         </div>
         <div id="passkey" className="scroll-mt-20">

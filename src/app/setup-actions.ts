@@ -48,7 +48,7 @@ async function hasSetupCookie(): Promise<boolean> {
 /** Step 1 of Setup: the person pastes their setup key, proving the app is theirs. */
 export async function unlockSetup(key: string): Promise<ActionResult<void>> {
   if (!(await setupOpen())) return fail('Setup is already done. Sign in instead.');
-  if (!setupKeyMatches(String(key))) return fail('That isn’t this app’s setup key. Copy it again from the install page or the file you saved.');
+  if (!setupKeyMatches(String(key))) return fail('That isn’t this app’s setup key. Copy it again from the install page (step 6), or from Vercel: your project → Settings → Environment Variables → TALLY_SETUP_KEY.');
   (await cookies()).set(SETUP_COOKIE, setupCookieValue(), { httpOnly: true, secure: true, sameSite: 'lax', path: '/', maxAge: 60 * 60 * 24 });
   return { ok: true, data: undefined };
 }

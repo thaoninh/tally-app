@@ -28,6 +28,22 @@ describe('feature choices', () => {
   });
 });
 
+describe('features this Tally can’t have', () => {
+  it('are never saved or read as on: Gemini ones without a key, bug reporting on an installer copy', async () => {
+    const db = await testDb();
+    await db.insert(user).values([{ id: 'A', name: 'A', email: 'a@x.test' }]);
+    const noKey = { gemini: false, selfHosted: true };
+    expect(await setFeatures(db, 'A', ['assistant', 'agent', 'bugReports', 'news'], noKey)).toEqual(['news']);
+    expect([...(await getFeatures(db, 'A', noKey))]).toEqual(['news']);
+
+    // Chosen on while a key was set up, then the key went away: it reads as off.
+    const withKey = { gemini: true, selfHosted: false };
+    await setFeatures(db, 'A', ['assistant', 'bugReports'], withKey);
+    expect([...(await getFeatures(db, 'A', withKey))]).toEqual(['bugReports', 'assistant']);
+    expect([...(await getFeatures(db, 'A', noKey))]).toEqual([]);
+  });
+});
+
 describe('color theme', () => {
   it('starts teal, is saved per person and keeps their other settings', async () => {
     const db = await testDb();

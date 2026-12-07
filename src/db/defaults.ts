@@ -17,7 +17,8 @@ export const PROPERTY_TYPES: { name: string; kind: 'income' | 'expense'; emoji: 
   { name: 'Other costs', kind: 'expense', emoji: '📦' },
 ];
 
-export const STARTER_PROPERTIES = ['Property 1', 'Property 2'];
+/** A new Tally starts with one business investment property; add more in Settings → Business investment. */
+export const STARTER_PROPERTIES = ['Property 1'];
 
 export const STARTER_CATEGORIES: Starter[] = [
   // Income
