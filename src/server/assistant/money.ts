@@ -394,13 +394,13 @@ export const editForecast: Tool<ForecastDraft, ForecastArgs> = {
     const plan = await getPlan(ctx.db);
     const before: Partial<PlanFields> = Object.fromEntries((Object.keys(a.fields) as (keyof PlanFields)[]).map((k) => [k, plan[k]]));
     const event: ForecastEvent | null = a.event && { id: `ask-${Date.now().toString(36)}`, ...a.event };
-    await savePlan(ctx.db, { ...plan, ...a.fields, events: event ? [...plan.events, event] : plan.events });
+    await savePlan(ctx.db, { ...plan, ...a.fields, events: event ? [...plan.events, event] : plan.events }, ctx.today);
     return { result: event ? `Added ${event.label} to the Forecast plan.` : 'Updated the Forecast plan.', undo: { before, eventId: event?.id ?? null } };
   },
   async undo(ctx, data: { before: Partial<PlanFields>; eventId: string | null }) {
     // Only what this card changed goes back, so later edits to the plan stay.
     const plan = await getPlan(ctx.db);
-    await savePlan(ctx.db, { ...plan, ...data.before, events: plan.events.filter((e) => e.id !== data.eventId) });
+    await savePlan(ctx.db, { ...plan, ...data.before, events: plan.events.filter((e) => e.id !== data.eventId) }, ctx.today);
     return 'Put the Forecast plan back as it was.';
   },
 };

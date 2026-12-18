@@ -1,5 +1,6 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { Copy, RefreshCw, Sparkles } from 'lucide-react';
 import { useState, useTransition } from 'react';
 import { newsBriefingStatus, newsPromptFor, newsSuggestions } from '@/app/actions';
@@ -23,7 +24,7 @@ export function NewsBriefing({ geminiReady, initial }: { geminiReady: boolean; i
   const ask = (refresh: boolean) =>
     start(async () => {
       setMessage(null);
-      const result = await newsSuggestions(refresh);
+      const result = await newsSuggestions(refresh).catch(offline);
       if (result.ok) setState(result.data);
       else setMessage(result.error);
     });

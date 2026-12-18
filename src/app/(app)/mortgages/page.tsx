@@ -1,10 +1,11 @@
 import { after } from 'next/server';
 import { HomeValues } from '@/components/HomeValues';
 import { MortgageButton } from '@/components/MortgageForm';
-import { Card, Money, PageHeader } from '@/components/ui';
+import { Card, Empty, Money, PageHeader } from '@/components/ui';
+import { appName } from '@/lib/app-name';
 import { getDb } from '@/db';
 import { propertiesOf } from '@/lib/categories';
-import { money, shortDate, todayIso } from '@/lib/format';
+import { money, percentOf, shortDate, todayIso } from '@/lib/format';
 import { requireUser } from '@/server/auth';
 import { listCategories } from '@/server/data';
 import { refreshHomeValues, rentcastUsage } from '@/server/homes';
@@ -13,12 +14,22 @@ import { rentcastConfigured } from '@/server/rentcast';
 
 export const metadata = { title: 'Mortgages' };
 
-function Stat({ label, cents, note, tint, tone = '' }: { label: string; cents: number; note?: string; tint: string; tone?: string }) {
+/**
+ * One summary number. Two to a row on phones so the four don't push the mortgages off the screen; there
+ * each keeps to a one-line note (`more` shows from sm up: what each mortgage below also says), so
+ * the two rows stay short (QA 2026-12-18).
+ */
+function Stat({ label, cents, note, more, tint, warn = false }: { label: string; cents: number; note?: string; more?: string; tint: string; warn?: boolean }) {
   return (
-    <div className={`rounded-2xl bg-gradient-to-br p-4 ${tint}`}>
-      <p className="text-xs font-semibold opacity-80">{label}</p>
-      <Money cents={cents} className={`mt-1 block whitespace-nowrap text-xl font-bold sm:text-2xl ${tone || 'text-ink'}`} />
-      {note && <p className="mt-0.5 text-[11px] text-muted">{note}</p>}
+    <div className={`min-w-0 rounded-2xl bg-gradient-to-br px-3 py-2.5 sm:p-4 ${tint}`}>
+      <p className="text-xs font-semibold opacity-90">{label}</p>
+      <Money cents={cents} hero colored={warn} warn={warn} className={`block truncate text-lg font-bold sm:mt-0.5 sm:text-2xl ${warn ? '' : 'text-ink'}`} />
+      {(note || more) && (
+        <p className="text-[11px] leading-snug text-muted sm:mt-0.5">
+          {note}
+          {more && <span className="hidden sm:inline">{note ? ` · ${more}` : more}</span>}
+        </p>
+      )}
     </div>
   );
 }
@@ -50,30 +61,31 @@ export default async function MortgagesPage() {
         actions={<MortgageButton properties={properties} today={today} />}
       />
       {shown.length > 0 && (
-        <div className="mb-4 grid grid-cols-[repeat(auto-fit,minmax(14.5rem,1fr))] gap-3">
-          <Stat label="Owed today" cents={-owed} tone="text-neg" tint="from-rose-500/15 to-transparent text-rose-600 dark:text-rose-300" note={`${shown.length} mortgage${shown.length === 1 ? '' : 's'}`} />
-          <Stat label="Home values" cents={homes} tint="from-sky-500/15 to-transparent text-sky-600 dark:text-sky-300" note="The value you chose for each" />
+        <div className="mb-4 grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-4">
+          <Stat label="Owed today" cents={-owed} tint="from-rose-500/15 to-transparent text-rose-700 dark:text-rose-300" note={`${shown.length} mortgage${shown.length === 1 ? '' : 's'}`} />
+          <Stat label="Home values" cents={homes} tint="from-sky-500/15 to-transparent text-sky-700 dark:text-sky-300" more="The value you chose for each" />
           <Stat
             label="Equity"
             cents={homes - owed}
-            tone={homes - owed < 0 ? 'text-neg' : 'text-pos'}
-            tint="from-emerald-500/15 to-transparent text-emerald-600 dark:text-emerald-300"
-            note={homes > 0 ? `${Math.round(((homes - owed) / homes) * 100)}% of home values` : undefined}
+            warn
+            tint="from-emerald-500/15 to-transparent text-emerald-700 dark:text-emerald-300"
+            note={homes > 0 ? `${percentOf(homes - owed, homes)} of home values` : undefined}
           />
           <Stat
             label="Paid each month"
             cents={monthly}
-            tint="from-violet-500/15 to-transparent text-violet-600 dark:text-violet-300"
-            note={`${next ? `Next due ${shortDate(next)} · ` : ''}about ${money(interest)} interest in ${today.slice(0, 4)}`}
+            tint="from-violet-500/15 to-transparent text-violet-700 dark:text-violet-300"
+            note={next ? `Next due ${shortDate(next)}` : undefined}
+            more={`about ${money(interest)} interest in ${today.slice(0, 4)}`}
           />
         </div>
       )}
       <Card>
         {mortgages.length === 0 ? (
-          <p className="text-sm text-muted">
-            Add your mortgages by hand: no bank login, just the balance, rate and payment. Tally keeps the balance
-            up to date from the payment schedule.
-          </p>
+          <Empty title="No mortgages yet" action={<MortgageButton properties={properties} today={today} />}>
+            Add each mortgage by hand: no bank login, just the balance, rate and payment from a statement.
+            {` ${appName()}`} keeps the balance up to date from the payment schedule.
+          </Empty>
         ) : (
           <ul className="divide-y divide-line">
             {mortgages.map((m) => (
@@ -87,7 +99,7 @@ export default async function MortgagesPage() {
                     </p>
                   </div>
                   <div className="text-right">
-                    <Money cents={-m.balanceCents} className="text-lg font-bold text-neg" />
+                    <Money cents={-m.balanceCents} className="text-lg font-bold" />
                     <p className="text-xs text-muted">owed today (estimated)</p>
                   </div>
                 </div>

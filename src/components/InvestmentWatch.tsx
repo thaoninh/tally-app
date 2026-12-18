@@ -1,12 +1,14 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { ArrowDown, ArrowUp, ArrowUpDown, ArrowUpToLine, Check, Plus, RefreshCw, X } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, useTransition } from 'react';
 import { addWatchSymbol, removeWatchSymbol, saveWatchOrder } from '@/app/actions';
-import { money } from '@/lib/format';
+import { money, signedMoney } from '@/lib/format';
 import { moveSymbol, type Quote } from '@/lib/quotes';
 import type { InvestmentWatchData } from '@/server/quotes';
+import { useAction, useToast } from './Feedback';
 import { buttonClass } from './ui';
 import Link from 'next/link';
 import { holdingHref } from '@/lib/holding-groups';
@@ -17,8 +19,7 @@ const LIST_KEY = 'tally:investment-watch:watchlist-open';
 const REFRESH_MS = 2 * 60 * 1000;
 
 const price = (q: Quote) => new Intl.NumberFormat('en-US', { style: 'currency', currency: q.currency || 'USD', maximumFractionDigits: q.price < 1 ? 4 : 2 }).format(q.price);
-const pct = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n).toFixed(2)}%`;
-const signedMoney = (cents: number) => (cents > 0 ? `+${money(cents)}` : cents < 0 ? `−${money(-cents)}` : money(0));
+const pct = (n: number) => `${n > 0 ? '+' : n < 0 ? '-' : ''}${Math.abs(n).toFixed(2)}%`;
 const tone = (n: number) => (n > 0 ? 'text-pos' : n < 0 ? 'text-neg' : 'text-muted');
 const chip = (n: number) => (n > 0 ? 'bg-pos/10 text-pos' : n < 0 ? 'bg-neg/10 text-neg' : 'bg-surface-2 text-muted');
 
@@ -59,7 +60,7 @@ function QuoteRow({ symbol, name, quote, extra, action, href }: { symbol: string
         <span className="num block text-sm font-medium">{quote ? price(quote) : '—'}</span>
         {quote ? (
           <span className={`num block text-xs ${tone(quote.change)}`}>
-            {quote.change > 0 ? '+' : quote.change < 0 ? '−' : ''}
+            {quote.change > 0 ? '+' : quote.change < 0 ? '-' : ''}
             {Math.abs(quote.change).toFixed(2)}
           </span>
         ) : (
@@ -105,7 +106,7 @@ function useReorder(list: 'holdings' | 'watchlist', symbols: string[]) {
     done: () =>
       start(async () => {
         if (!order) return;
-        const result = await saveWatchOrder(list, order);
+        const result = await saveWatchOrder(list, order).catch(offline);
         if (!result.ok) return setError(result.error);
         setOrder(null);
         router.refresh();
@@ -170,7 +171,7 @@ function AddSymbol() {
     if (!value.trim()) return;
     start(async () => {
       setError(null);
-      const result = await addWatchSymbol(value);
+      const result = await addWatchSymbol(value).catch(offline);
       if (!result.ok) return setError(result.error);
       setValue('');
       router.refresh();
@@ -202,6 +203,8 @@ function AddSymbol() {
 function RemoveSymbol({ symbol }: { symbol: string }) {
   const router = useRouter();
   const [pending, start] = useTransition();
+  const act = useAction();
+  const toast = useToast();
   return (
     <button
       type="button"
@@ -209,8 +212,17 @@ function RemoveSymbol({ symbol }: { symbol: string }) {
       aria-label={`Stop watching ${symbol}`}
       onClick={() =>
         start(async () => {
-          const result = await removeWatchSymbol(symbol);
-          if (result.ok) router.refresh();
+          // Easy to add back, so no confirm: an Undo on the toast instead, and an error toast on failure.
+          const done = await act(() => removeWatchSymbol(symbol));
+          if (!done.ok) return;
+          router.refresh();
+          toast.success(`Stopped watching ${symbol}`, {
+            label: 'Undo',
+            run: () => start(async () => {
+              const back = await act(() => addWatchSymbol(symbol));
+              if (back.ok) router.refresh();
+            }),
+          });
         })
       }
       className="-mr-2 grid size-11 shrink-0 place-items-center rounded-xl text-muted transition hover:bg-surface-2 hover:text-neg disabled:opacity-50"
@@ -229,6 +241,17 @@ export function InvestmentWatch({ data }: { data: InvestmentWatchData }) {
   const { rows, total } = data.holdings;
   const holdingOrder = useReorder('holdings', rows.map((r) => r.symbol));
   const watchOrder = useReorder('watchlist', data.watchlist.map((w) => w.symbol));
+
+  // A link to /#watchlist (Investments, a holding's page) opens the panel and the watchlist and
+  // scrolls to it; the panel streams in after the page, so the browser's own jump can miss it.
+  const watchlistRef = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    if (window.location.hash !== '#watchlist') return;
+    setOpen(true);
+    setListOpen(true);
+    requestAnimationFrame(() => watchlistRef.current?.scrollIntoView({ block: 'start' }));
+    // Only on arrival.
+  }, []);
 
   // While the panel is open and a market is trading, keep the prices current.
   const refreshRef = useRef(refresh);
@@ -305,7 +328,13 @@ export function InvestmentWatch({ data }: { data: InvestmentWatchData }) {
           </ul>
         )}
 
-        <details open={listOpen} onToggle={(e) => setListOpen((e.currentTarget as HTMLDetailsElement).open)} className="group/list mt-3 rounded-xl border border-line bg-surface">
+        <details
+          ref={watchlistRef}
+          id="watchlist"
+          open={listOpen}
+          onToggle={(e) => setListOpen((e.currentTarget as HTMLDetailsElement).open)}
+          className="group/list mt-3 scroll-mt-20 rounded-xl border border-line bg-surface"
+        >
           <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 py-2 [&::-webkit-details-marker]:hidden">
             <span className="flex-1 text-sm font-semibold">
               Watchlist <span className="font-normal text-muted">{data.watchlist.length ? `(${data.watchlist.length})` : '· optional'}</span>

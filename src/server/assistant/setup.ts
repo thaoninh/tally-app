@@ -3,6 +3,7 @@ import { accounts, categories, transactions, watchlist, type ManualAccountType }
 import { AREA_LABELS } from '@/lib/format';
 import type { CategoryArea, Draft } from '@/lib/assistant/draft';
 import { bestMatches } from '@/lib/assistant/match';
+import { openPage } from '@/lib/agent/pages';
 import { normalizeSymbol } from '@/lib/quotes';
 import { createBugReport, deleteBugReport } from '../bugs';
 import { listAccounts } from '../data';
@@ -31,7 +32,7 @@ async function filedUnder(ctx: Ctx, ids: number[]): Promise<number> {
 async function removeAdded(ctx: Ctx, id: number, name: string) {
   const children = await ctx.db.select({ id: categories.id }).from(categories).where(eq(categories.parentId, id));
   if (await filedUnder(ctx, [id, ...children.map((c) => c.id)])) {
-    throw new Error(`Transactions are filed under ${name} now. Delete it on Categories if you’re sure.`);
+    throw new Error(`Transactions are filed under ${name} now. Delete it in Settings → Categories if you’re sure.`);
   }
   await ctx.db.delete(categories).where(eq(categories.id, id));
 }
@@ -125,7 +126,7 @@ export const renameCategory: Tool<RenameDraft, RenameArgs> = {
     const byId = new Map(all.map((c) => [c.id, c]));
     const label = (c: (typeof all)[number]) => (c.parentId ? `${byId.get(c.parentId)?.name ?? ''} · ${c.name}` : c.name);
     const matches = bestMatches(d.category, all, (c) => [c.name, label(c)]);
-    if (!matches.length) return { reply: { text: `I couldn't find a category called “${d.category}”.`, href: '/categories', linkLabel: 'Open Categories' } };
+    if (!matches.length) return { reply: { text: `I couldn't find a category called “${d.category}”. Settings → Categories lists them.`, ...openPage('settings') } };
     const { picked, targets } = pickOne(matches, ch, (c) => String(c.id), (c) => ({ label: `${c.emoji} ${label(c)}`, detail: c.kind === 'group' ? 'Property' : KIND_LABELS[c.kind] }));
     const base = { ...card('Rename a category', 'Save'), targets };
     if (!picked) return { proposal: { ...base, ...notReady('Pick which category') } };

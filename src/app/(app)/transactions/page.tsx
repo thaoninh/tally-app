@@ -7,12 +7,14 @@ import { buttonClass, Card, Empty, PageHeader } from '@/components/ui';
 import { getDb } from '@/db';
 import type { Area } from '@/db/schema';
 import { categoryFilterOptions, categoryLabel, isCategoryFilterOption, parseCategoryFilter } from '@/lib/categories';
-import { todayIso } from '@/lib/format';
+import { amountTone, signedMoney, todayIso } from '@/lib/format';
 import { parseIds } from '@/lib/notice-link';
 import { rangeFromParams } from '@/lib/periods';
+import { moneyView, NOT_IN_MONEY_IN, parseSort, sortsByDate, viewTotal } from '@/lib/transaction-views';
 import { requireUser } from '@/server/auth';
 import { myFeatures } from '@/server/features';
 import { listAccounts, listCategories, listTransactions, type TransactionFilters as Filters } from '@/server/data';
+import { likelyDuplicateIds } from '@/server/duplicates';
 import { transactionIdsForNotice } from '@/server/inbox';
 import { manualEntryAccounts } from '@/server/manual-transactions';
 
@@ -46,7 +48,10 @@ export default async function TransactionsPage({
   if (params.view === 'review') filters.review = true;
   if (params.view === 'recurring') filters.recurring = true;
   if (params.view === 'fixed') filters.fixedCost = true;
-  if (params.view === 'income' || params.view === 'expense') filters.kind = params.view;
+  const money = moneyView(params.view);
+  if (money) Object.assign(filters, money);
+  const sort = parseSort(params.sort);
+  if (sort !== 'newest') filters.sort = sort;
   if (params.view && AREA_VIEWS.has(params.view)) filters.area = params.view as Area;
   // Opened from a notification: just the transactions it was about (bug #21).
   const linked = params.notice
@@ -58,7 +63,20 @@ export default async function TransactionsPage({
     filters.ids = linked;
     filters.limit = Math.max(filters.limit ?? 0, linked.length + 1);
   }
+  // Transactions → Possible duplicates (QA 2026-12-17 #18): both copies of each likely pair.
+  const duplicates = !linked && params.view === 'duplicates' ? await likelyDuplicateIds(db, today) : null;
+  if (duplicates) {
+    filters.ids = duplicates;
+    filters.limit = Math.max(filters.limit ?? 0, duplicates.length + 1);
+  }
   const rows = await listTransactions(db, filters);
+  // A money view's total is its own rows added up, every one of them, not just the page shown
+  // (polish 2026-12-18 A5). Money in also says what came in under spending categories: it's on Refunds.
+  const total = money && !linked && !duplicates ? viewTotal(await listTransactions(db, { ...filters, limit: 100_000, offset: 0 })) : null;
+  const notInMoneyIn =
+    params.view === 'income' && total ? viewTotal(await listTransactions(db, { ...filters, ...moneyView(NOT_IN_MONEY_IN), limit: 100_000, offset: 0 })) : null;
+  const refundsParams = new URLSearchParams(Object.entries(params).filter((e): e is [string, string] => Boolean(e[1]) && e[0] !== 'limit'));
+  refundsParams.set('view', NOT_IN_MONEY_IN);
   const more = rows.length > limit;
   const shown = rows.slice(0, limit);
   const moreParams = new URLSearchParams(Object.entries(params).filter((e): e is [string, string] => Boolean(e[1])));
@@ -110,18 +128,62 @@ export default async function TransactionsPage({
           </Link>
         </div>
       )}
+      {duplicates && (
+        <div className="mb-4 rounded-xl border border-warn/40 bg-surface-2 p-3 text-sm" data-testid="duplicates-banner">
+          <p className="font-medium">
+            {shown.length === 0
+              ? 'No possible duplicates in the last six months.'
+              : `${shown.length} transactions look like a second copy of another: same account and amount, a day apart at most, a similar description.`}
+          </p>
+          {shown.length > 0 && <p className="mt-1 text-muted">Open one to delete it (if you added it by hand) or leave it out of reports.</p>}
+          <Link href="/transactions" className="mt-2 inline-flex min-h-11 items-center font-medium text-accent">
+            Show all transactions
+          </Link>
+        </div>
+      )}
+      {!linked && !duplicates && (
+        <p className="-mt-2 mb-3 text-right text-sm">
+          <Link href="/transactions?view=duplicates" className="inline-flex min-h-11 items-center text-accent">
+            Possible duplicates
+          </Link>
+        </p>
+      )}
       {!linked && <TransactionFilters
-        accounts={accounts.filter((a) => !a.hidden).map((a) => ({ id: a.id, name: a.name }))}
+        accounts={accounts.filter((a) => !a.hidden).map((a) => ({ id: a.id, name: a.name, institutionName: a.institutionName, mask: a.mask, type: a.type }))}
         categoryOptions={categoryOptions}
         categoryId={category?.id}
         today={today}
         range={range}
       />}
       <Card>
+        {total && total.count > 0 && (
+          <div className="mb-3 flex items-baseline justify-between gap-3 rounded-xl bg-surface-2 px-3 py-2 text-sm" data-testid="view-total">
+            <span className="text-muted">
+              {total.count} transaction{total.count === 1 ? '' : 's'}, in all
+            </span>
+            <span className={`num shrink-0 whitespace-nowrap font-semibold ${amountTone(total.cents)}`}>{signedMoney(total.cents)}</span>
+          </div>
+        )}
+        {notInMoneyIn && notInMoneyIn.count > 0 && (
+          <p className="mb-3 px-1 text-xs text-muted" data-testid="not-in-money-in">
+            Not in this list: {signedMoney(notInMoneyIn.cents)} that came back under spending categories ({notInMoneyIn.count}). Home, Cash flow and
+            Reports count it as less spending, not as income.{' '}
+            <Link href={`/transactions?${refundsParams.toString()}`} className="inline-flex min-h-11 items-center font-medium text-accent">
+              See Refunds →
+            </Link>
+          </p>
+        )}
         {shown.length === 0 ? (
           <Empty>{params.view === 'review' ? 'Nothing to review. Everything has a category. 🎉' : 'No transactions match.'}</Empty>
         ) : (
-          <TransactionList rows={shown} categories={categories} highlight={linked ? new Set(linked) : undefined} selectable />
+          <TransactionList
+            rows={shown}
+            categories={categories}
+            highlight={linked ? new Set(linked) : undefined}
+            showDates={sortsByDate(sort)}
+            datesInRows={!sortsByDate(sort)}
+            selectable
+          />
         )}
         {more && (
           <div className="mt-4 text-center">

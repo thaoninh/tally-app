@@ -1,15 +1,17 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import { saveFeatures } from '@/app/actions';
 import { NEEDS_GEMINI, type FeatureKey } from '@/lib/features';
+import { useToast } from './Feedback';
 
 export type FeatureChoice = { key: FeatureKey; label: string; hint: string; needsGemini: boolean };
 
 /**
- * One switch per feature this Tally offers; each change is saved right away. A feature that needs a
+ * One switch per feature this Tally offers; each change is saved right away and says "Saved". A feature that needs a
  * Gemini key nobody has set up is greyed out and can't be turned on.
  */
 export function FeatureSettings({
@@ -26,6 +28,7 @@ export function FeatureSettings({
   const [on, setOn] = useState(() => new Set(enabled));
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
+  const toast = useToast();
 
   const toggle = (key: FeatureKey, value: boolean) => {
     const next = new Set(on);
@@ -35,12 +38,15 @@ export function FeatureSettings({
     setOn(next);
     setError(null);
     start(async () => {
-      const result = await saveFeatures([...next]);
+      const result = await saveFeatures([...next]).catch(offline);
       if (!result.ok) {
         setOn(before);
         setError(result.error);
+        toast.error(result.error);
         return;
       }
+      const label = features.find((f) => f.key === key)?.label ?? 'Feature';
+      toast.success(`Saved: ${label} ${value ? 'on' : 'off'}`);
       // Turning the Tally agent on opens a new chat with it (bug #33).
       if (key === 'agent' && value) router.push('/?chat=new');
       else router.refresh();

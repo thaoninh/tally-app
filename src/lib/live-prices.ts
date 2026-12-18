@@ -50,3 +50,8 @@ export function priceSourceNote(rows: (PriceSource & { isCash: boolean })[]): st
   const rest = live < priced.length ? '; the rest as reported by your brokerage' : '';
   return `Live market prices, same as Investment watch${rest}`;
 }
+
+/** When the newest live quote among these holdings traded (ISO), for an "as of" caption. */
+export function latestQuoteTime(rows: (PriceSource & { isCash: boolean })[]): string | null {
+  return rows.filter((r) => r.live && r.quoteTime).map((r) => r.quoteTime!).sort().at(-1) ?? null;
+}

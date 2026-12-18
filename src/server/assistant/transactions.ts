@@ -34,7 +34,10 @@ type Picked = { rows: TransactionRow[]; chosen: TransactionRow[]; many: boolean 
 
 async function pickTransactions(ctx: Ctx, find: Find, ch: Choices): Promise<Picked | { reply: { text: string; href?: string; linkLabel?: string } }> {
   const many = Boolean(find.all);
-  const { rows, vague } = await findTransactions(ctx, find, { many });
+  const found = await findTransactions(ctx, find, { many });
+  const { vague } = found;
+  // One row: the ones named exactly, when there are any, are the only ones offered (QA 2026-12-18).
+  const rows = !many && found.exact.length ? found.exact : found.rows;
   if (vague) return { reply: { text: 'Say which transactions, for example “the Costco charge on Dec 2” or “all Shell charges in November”.' } };
   if (!rows.length) return { reply: { text: `I couldn't find ${describeFind(find)}.`, href: '/transactions', linkLabel: 'Open Transactions' } };
   const { chosen } = chooseTargets(rows, ch, many);

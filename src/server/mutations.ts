@@ -82,7 +82,7 @@ export async function setTransactionsCategory(db: Db, transactionIds: number[], 
 }
 
 /** Files every matching transaction not filed by hand. Returns how many changed. */
-async function applyRuleText(db: Db, match: string, categoryId: number, skipId = 0) {
+export async function applyRuleText(db: Db, match: string, categoryId: number, skipId = 0) {
   const like = `%${match.replace(/[%_]/g, '')}%`;
   const updated = await db
     .update(transactions)

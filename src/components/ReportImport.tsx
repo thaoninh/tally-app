@@ -1,13 +1,18 @@
 'use client';
 
-import { FileUp } from 'lucide-react';
+import { offline } from '@/lib/friendly-error';
+import { FileUp, Trash2 } from 'lucide-react';
+import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import { previewReportImport, removeReportImport, runReportImport } from '@/app/actions';
 import { money, shortDate as day } from '@/lib/format';
 
 const shortDate = (iso: string) => `${day(iso)}, ${iso.slice(0, 4)}`;
 import type { ImportPlan, Target } from '@/server/report-import';
+import { REMOVE_WORD } from '@/lib/type-to-confirm';
 import { ConfirmDialog } from './ConfirmDialog';
+import { useConfirm } from './Feedback';
+import { OverflowMenu } from './OverflowMenu';
 import { buttonClass } from './ui';
 
 type Account = { id: number; name: string; mask: string | null; connected: boolean };
@@ -23,13 +28,15 @@ export function ReportImport({ accounts, alreadyFromReport }: { accounts: Accoun
   const [includeInRange, setIncludeInRange] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<'apply' | 'undo' | null>(null);
+  const [confirm, setConfirm] = useState<'apply' | null>(null);
   const [busy, start] = useTransition();
+  const router = useRouter();
+  const ask = useConfirm();
 
   const preview = (source: string, map: Record<string, Target>, inRange: boolean) =>
     start(async () => {
       setError(null);
-      const result = await previewReportImport(source, { mapping: map, includeInRange: inRange });
+      const result = await previewReportImport(source, { mapping: map, includeInRange: inRange }).catch(offline);
       if (result.ok) setPlan(result.data);
       else setError(result.error);
     });
@@ -53,23 +60,35 @@ export function ReportImport({ accounts, alreadyFromReport }: { accounts: Accoun
   const apply = () =>
     start(async () => {
       if (!text) return;
-      const result = await runReportImport(text, { mapping, includeInRange });
+      const result = await runReportImport(text, { mapping, includeInRange }).catch(offline);
       setConfirm(null);
       if (!result.ok) return setError(result.error);
+      router.refresh();
       setDone(
         `Added ${result.data.inserted} transactions${result.data.created.length ? ` and ${result.data.created.length} manual accounts (${result.data.created.map((c) => c.name).join(', ')})` : ''}. They show “From report” in Transactions.`,
       );
       preview(text, mapping, includeInRange);
     });
 
-  const undo = () =>
+  /** Deletes every "From report" row: behind the ⋯ menu and a typed REMOVE, since it can't be undone. */
+  const undo = async () => {
+    const ok = await ask({
+      title: `Remove all ${alreadyFromReport} transactions from reports?`,
+      body: 'Every transaction marked “From report” is deleted, on every account. Accounts made for them stay. This can’t be undone; you would have to load the reports again.',
+      confirmLabel: 'Remove all',
+      danger: true,
+      typeToConfirm: REMOVE_WORD,
+    });
+    if (!ok) return;
     start(async () => {
-      const result = await removeReportImport();
-      setConfirm(null);
+      setError(null);
+      const result = await removeReportImport().catch(offline);
       if (!result.ok) return setError(result.error);
       setDone(`Removed ${result.data} transactions that came from a report.`);
+      router.refresh();
       if (text) preview(text, mapping, includeInRange);
     });
+  };
 
   return (
     <div className="space-y-4">
@@ -177,25 +196,32 @@ export function ReportImport({ accounts, alreadyFromReport }: { accounts: Accoun
       )}
 
       {alreadyFromReport > 0 && (
-        <button type="button" className={buttonClass.danger} disabled={busy} onClick={() => setConfirm('undo')}>
-          Remove all {alreadyFromReport} transactions from reports
-        </button>
+        <div className="flex items-center justify-between gap-3 border-t border-line pt-3">
+          <p className="text-sm text-muted">{alreadyFromReport} transactions in Tally came from reports.</p>
+          <OverflowMenu
+            label="More report actions"
+            busy={busy}
+            items={[
+              {
+                label: `Remove all ${alreadyFromReport} imported`,
+                danger: true,
+                icon: <Trash2 className="size-4" aria-hidden />,
+                onSelect: undo,
+              },
+            ]}
+          />
+        </div>
       )}
 
       <ConfirmDialog
         open={confirm !== null}
-        title={confirm === 'undo' ? 'Remove transactions from reports?' : `Add ${plan?.add ?? 0} transactions?`}
-        danger={confirm === 'undo'}
-        confirmLabel={confirm === 'undo' ? 'Remove' : 'Add'}
+        title={`Add ${plan?.add ?? 0} transactions?`}
+        confirmLabel="Add"
         busy={busy}
-        onConfirm={confirm === 'undo' ? undo : apply}
+        onConfirm={apply}
         onCancel={() => setConfirm(null)}
       >
-        <p className="text-sm text-muted">
-          {confirm === 'undo'
-            ? 'Every transaction marked “From report” is deleted. Accounts made for them stay.'
-            : 'They are marked “From report”. Loading the same file again adds nothing.'}
-        </p>
+        <p className="text-sm text-muted">They are marked “From report”. Loading the same file again adds nothing.</p>
       </ConfirmDialog>
     </div>
   );

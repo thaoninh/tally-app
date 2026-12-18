@@ -1,5 +1,6 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { FileUp, Plus } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
@@ -34,7 +35,7 @@ export function StatementImport({ accounts, initialAccountId }: { accounts: Stat
     if (!id || !source) return;
     start(async () => {
       setError(null);
-      const result = await previewStatementImport(id, source, { chargesPositive: positive });
+      const result = await previewStatementImport(id, source, { chargesPositive: positive }).catch(offline);
       if (result.ok) setPlan(result.data);
       else setError(result.error);
     });
@@ -48,7 +49,7 @@ export function StatementImport({ accounts, initialAccountId }: { accounts: Stat
   const apply = () =>
     start(async () => {
       if (!accountId || !statement || !plan) return;
-      const result = await runStatementImport(accountId, fileName, statement, { chargesPositive: plan.chargesPositive, balanceCents: balanceCents() });
+      const result = await runStatementImport(accountId, fileName, statement, { chargesPositive: plan.chargesPositive, balanceCents: balanceCents() }).catch(offline);
       setConfirm(null);
       if (!result.ok) return setError(result.error);
       setDone(
@@ -64,7 +65,7 @@ export function StatementImport({ accounts, initialAccountId }: { accounts: Stat
   const undo = () =>
     start(async () => {
       if (!accountId) return;
-      const result = await removeStatementImport(accountId);
+      const result = await removeStatementImport(accountId).catch(offline);
       setConfirm(null);
       if (!result.ok) return setError(result.error);
       setDone(`Removed ${result.data} transactions that came from statements.`);
@@ -127,7 +128,7 @@ export function StatementImport({ accounts, initialAccountId }: { accounts: Stat
             form.set('file', file);
             e.target.value = '';
             start(async () => {
-              const result = await readStatementFile(form);
+              const result = await readStatementFile(form).catch(offline);
               if (!result.ok) return setError(result.error);
               setStatement(result.data.statement);
               preview(accountId, result.data.statement, undefined);
@@ -255,7 +256,7 @@ export function AddManualAccount() {
         e.preventDefault();
         start(async () => {
           setError(null);
-          const result = await createManualAccount({ name, institutionName: institution || null, mask: mask || null, type });
+          const result = await createManualAccount({ name, institutionName: institution || null, mask: mask || null, type }).catch(offline);
           if (!result.ok) return setError(result.error);
           setName('');
           setInstitution('');

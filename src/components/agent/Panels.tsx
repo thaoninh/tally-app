@@ -180,7 +180,7 @@ export function AgentPanel({ panel }: { panel: Panel }) {
           <Big>{money(panel.netWorthCents)}</Big>
           <Spark lines={[panel.line.map((p) => p.cents)]} labels={['Net worth']} />
           <Row left="Assets" right={money(panel.assetsCents)} />
-          <Row left="Debts" right={<span className="text-neg">{money(Math.abs(panel.debtsCents))}</span>} />
+          <Row left="Liabilities" right={<span className="text-neg">{money(Math.abs(panel.debtsCents))}</span>} />
         </Frame>
       );
     case 'transactions':

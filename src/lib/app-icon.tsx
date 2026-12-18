@@ -112,7 +112,21 @@ export const ICON_COLORS = [
   { key: 'slate', label: 'Slate', hex: '#334155' },
 ] as const;
 export type IconColorKey = (typeof ICON_COLORS)[number]['key'];
-export const iconColor = (key: string): string => ICON_COLORS.find((c) => c.key === key)?.hex ?? BRAND_TEAL;
+
+/** A color picked on the spectrum slider is saved as its own #rrggbb instead of a key. */
+const HEX = /^#[0-9a-f]{6}$/i;
+
+/** A saved icon color: one of ICON_COLORS' keys, or a #rrggbb from the spectrum slider. */
+export const isIconColor = (value: string): boolean => HEX.test(value) || ICON_COLORS.some((c) => c.key === value);
+
+export const iconColor = (key: string): string =>
+  HEX.test(key) ? key.toLowerCase() : (ICON_COLORS.find((c) => c.key === key)?.hex ?? BRAND_TEAL);
+
+/**
+ * Longest picture (a data: URL) Settings → Name and icon saves. The browser shrinks a picked photo to
+ * fit (`iconPicture` in SelfHostSettings) before sending it.
+ */
+export const ICON_IMAGE_MAX = 700_000;
 
 export const ICON_STYLES = ['marks', 'letter', 'image'] as const;
 export type IconStyle = (typeof ICON_STYLES)[number];
@@ -163,4 +177,25 @@ export function buildManifest(name: string, look: IconLook = DEFAULT_LOOK, theme
       { src: themeIcons ? `${themeIcons}apple-180.png` : '/apple-icon', sizes: '180x180', type: 'image/png' },
     ],
   };
+}
+
+/** How the browser tries to save a picked picture, best first: a 512 PNG, then ever smaller JPEGs. */
+export const PICTURE_TRIES = [
+  { size: 512, type: 'image/png' },
+  { size: 512, type: 'image/jpeg', quality: 0.9 },
+  { size: 512, type: 'image/jpeg', quality: 0.8 },
+  { size: 512, type: 'image/jpeg', quality: 0.7 },
+  { size: 384, type: 'image/jpeg', quality: 0.8 },
+  { size: 256, type: 'image/jpeg', quality: 0.8 },
+] as const;
+
+export type PictureTry = (typeof PICTURE_TRIES)[number];
+
+/** The first encoding (a data: URL) no longer than `max`, or null when even the smallest is too long. */
+export function firstThatFits(encode: (t: PictureTry) => string, max = ICON_IMAGE_MAX): string | null {
+  for (const t of PICTURE_TRIES) {
+    const url = encode(t);
+    if (url.length <= max) return url;
+  }
+  return null;
 }

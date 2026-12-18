@@ -1,5 +1,6 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { Check } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
@@ -63,7 +64,7 @@ export function HomeValues({ home, rentcastOn, usage }: { home: Home; rentcastOn
   const choose = (source: Source) =>
     start(async () => {
       setError(null);
-      const result = await chooseHomeValue(home.accountId, source);
+      const result = await chooseHomeValue(home.accountId, source).catch(offline);
       if (!result.ok) return setError(result.error);
       router.refresh();
     });
@@ -77,7 +78,7 @@ export function HomeValues({ home, rentcastOn, usage }: { home: Home; rentcastOn
         </span>
         <span>
           <span className="text-muted">Equity </span>
-          <Money cents={home.equityCents} className={`font-semibold ${home.equityCents < 0 ? 'text-neg' : 'text-pos'}`} />
+          <Money cents={home.equityCents} colored warn className="font-semibold" />
         </span>
       </div>
       {home.address && <p className="mt-0.5 text-xs text-muted">{home.address}</p>}

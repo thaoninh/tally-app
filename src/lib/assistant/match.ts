@@ -36,6 +36,19 @@ export function nameScore(query: string, candidate: string): number {
   return (0.8 * found) / qw.length;
 }
 
+/** Words that describe what a row is rather than name it: "the Farmers market entry" is "Farmers market". */
+const GENERIC = new Set([...STOP, 'entry', 'entries', 'expense', 'expenses', 'income', 'deposit', 'purchase', 'purchases', 'one', 'called', 'named']);
+const nameWords = (text: string) => normalize(text).split(' ').filter((w) => w && !GENERIC.has(w));
+
+/**
+ * The same name, not just a similar one (QA 2026-12-18: “delete Farmers market” offered eight other
+ * entries sharing a word). Case, punctuation and words like “the … entry” don't count.
+ */
+export function sameName(query: string, candidate: string): boolean {
+  const q = nameWords(query);
+  return q.length > 0 && q.join(' ') === nameWords(candidate).join(' ');
+}
+
 /** The candidates that fit a name, best first; only those within reach of the best one. */
 export function bestMatches<T>(query: string, items: T[], label: (item: T) => string | string[], min = 0.5): T[] {
   const scored = items

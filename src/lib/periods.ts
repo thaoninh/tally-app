@@ -30,12 +30,45 @@ export function trailingMonths(ym: string, count = 12): string[] {
   return Array.from({ length: count }, (_, i) => shiftMonth(ym, i - count + 1));
 }
 
-/** The period a Cash flow page is showing: ?m=YYYY-MM for a month, ?y=YYYY for a year. */
+/** Years a period may be in; anything outside is a typo, and dates outside it break database queries. */
+const MIN_YEAR = 1900;
+const MAX_YEAR = 2200;
+
+/** "2026-12" is a month; "2026-13", "2026-1" and "12-2026" are not. */
+export function isMonthKey(text: string | null | undefined): text is string {
+  if (!text || !/^\d{4}-(0[1-9]|1[0-2])$/.test(text)) return false;
+  const year = Number(text.slice(0, 4));
+  return year >= MIN_YEAR && year <= MAX_YEAR;
+}
+
+/** "2026-02-28" is a day; "2026-02-30" and "2026-13-01" are not. */
+export function isIsoDay(text: string | null | undefined): text is string {
+  if (!text || !ISO_DAY.test(text) || !isMonthKey(text.slice(0, 7))) return false;
+  const [y, m, d] = text.split('-').map(Number) as [number, number, number];
+  return d >= 1 && d <= lastDay(y, m);
+}
+
+/** "2026" is a year Tally can show; "26", "abc" and "99999" are not. */
+export function isYearKey(text: string | null | undefined): text is string {
+  if (!text || !/^\d{4}$/.test(text)) return false;
+  const year = Number(text);
+  return year >= MIN_YEAR && year <= MAX_YEAR;
+}
+
+/**
+ * The period a Cash flow page is showing: ?m=YYYY-MM for a month, ?y=YYYY for a year.
+ * A month or year that can't be read falls back to this month (or year), with `note` saying so,
+ * instead of crashing the page (`?m=2026-13` used to make an impossible date for the database).
+ */
 export function periodFromParams(params: { m?: string; y?: string }, thisMonth: string) {
+  const notes: string[] = [];
   const yearMode = Boolean(params.y);
-  const month = /^\d{4}-\d{2}$/.test(params.m ?? '') ? params.m! : thisMonth;
-  const year = Number(params.y) || Number(thisMonth.slice(0, 4));
-  return { yearMode, month, year, period: yearMode ? yearPeriod(year) : monthPeriod(month) };
+  const month = isMonthKey(params.m) ? params.m : thisMonth;
+  if (params.m && !yearMode && month !== params.m) notes.push(`Unknown month “${params.m.slice(0, 20)}”; showing ${monthPeriod(month).label}.`);
+  const askedYear = params.y ?? '';
+  const year = isYearKey(askedYear) ? Number(askedYear) : Number(thisMonth.slice(0, 4));
+  if (askedYear && year !== Number(askedYear)) notes.push(`Unknown year “${askedYear.slice(0, 20)}”; showing ${year}.`);
+  return { yearMode, month, year, period: yearMode ? yearPeriod(year) : monthPeriod(month), note: notes.join(' ') || null };
 }
 
 /** The query string that keeps the same period, e.g. "m=2026-11" or "y=2026". */
@@ -92,8 +125,8 @@ export type DateRange = { from: string; to: string; preset: RangePreset | 'custo
 export function rangeFromParams(params: { period?: string; from?: string; to?: string }, today: string): DateRange | null {
   const preset = RANGE_PRESETS.find((p) => p.key === params.period)?.key;
   if (preset) return { ...presetRange(preset, today), preset };
-  let from = ISO_DAY.test(params.from ?? '') ? params.from! : '';
-  let to = ISO_DAY.test(params.to ?? '') ? params.to! : '';
+  let from = isIsoDay(params.from) ? params.from : '';
+  let to = isIsoDay(params.to) ? params.to : '';
   if (!from && !to) return null;
   if (from && to && from > to) [from, to] = [to, from];
   return { from, to, preset: 'custom' };

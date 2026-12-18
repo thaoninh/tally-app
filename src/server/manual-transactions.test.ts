@@ -1,11 +1,12 @@
 import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
-import { accounts, categories, plaidItems, transactions, user } from '@/db/schema';
+import { accounts, categories, plaidItems, rules, transactions, user } from '@/db/schema';
 import { splitEntered } from '@/lib/manual-entry';
 import { summarize } from '@/lib/summary';
 import { countedTransactions, flows, listTransactions } from './data';
 import { createIncomeSource, manualDeposits } from './income';
-import { addManualTransaction, CASH_CHOICE, deleteManualTransaction, manualEntryAccounts, updateManualTransaction } from './manual-transactions';
+import { addManualTransaction, CASH_CHOICE, deleteManualTransaction, findManualDuplicate, manualEntryAccounts, saveManualEntry, updateManualTransaction } from './manual-transactions';
+import { createRule, setTransactionCategory } from './mutations';
 import { addManualAccount, applyStatementImport } from './statement-import';
 import { readStatement } from '@/lib/statement-import';
 import { testDb } from './test-db';
@@ -80,6 +81,10 @@ describe('income and spending you add by hand (bug #29)', () => {
     const { db, checking, paycheck, spending } = await setup();
     const ok = { kind: 'income' as const, amountCents: 100, date: '2026-11-30', description: 'Gift', accountId: checking, categoryId: null };
     await expect(addManualTransaction(db, { ...ok, amountCents: 0 })).rejects.toThrow(/above zero/);
+    // The hard limit (polish 2026-12-18 A1): $100,000,000.00 is taken, a cent more is refused.
+    await expect(addManualTransaction(db, { ...ok, amountCents: 100_000_000_01 })).rejects.toThrow('Amount must be $100,000,000 or less.');
+    await expect(saveManualEntry(db, { ...ok, amountCents: 999_999_999_999_00 }, null)).rejects.toThrow('Amount must be $100,000,000 or less.');
+    expect(await addManualTransaction(db, { ...ok, amountCents: 100_000_000_00, description: 'Limit' })).toBeGreaterThan(0);
     await expect(addManualTransaction(db, { ...ok, description: '  ' })).rejects.toThrow(/Describe/);
     await expect(addManualTransaction(db, { ...ok, date: '2026-13-40' })).rejects.toThrow(/date/);
     await expect(addManualTransaction(db, { ...ok, categoryId: spending.id })).rejects.toThrow(/income category/);
@@ -136,11 +141,78 @@ describe('who added it, and editing it afterward (bug #22)', () => {
     expect(row!.accountId).not.toBe(checking);
 
     await expect(updateManualTransaction(db, id, { kind: 'expense', amountCents: 0, date: '2026-12-01', description: 'Lunch', accountId: CASH_CHOICE, categoryId: null })).rejects.toThrow(/above zero/);
+    await expect(updateManualTransaction(db, id, { kind: 'expense', amountCents: 100_000_000_01, date: '2026-12-01', description: 'Lunch', accountId: CASH_CHOICE, categoryId: null })).rejects.toThrow('Amount must be $100,000,000 or less.');
+    await updateManualTransaction(db, id, { kind: 'expense', amountCents: 100_000_000_00, date: '2026-12-01', description: 'Lunch', accountId: CASH_CHOICE, categoryId: null });
   });
 
   it('refuses to edit bank, report or statement rows', async () => {
     const { db, checking } = await withUser();
     const [bank] = await db.insert(transactions).values({ accountId: checking, date: '2026-11-29', amountCents: -100, name: 'X', source: 'statement' }).returning({ id: transactions.id });
     await expect(updateManualTransaction(db, bank!.id, { kind: 'expense', amountCents: 5, date: '2026-11-29', description: 'Y', accountId: checking, categoryId: null })).rejects.toThrow(/by hand/);
+  });
+});
+
+describe('safety nets for hand entries (QA 2026-12-17)', () => {
+  const base = (accountId: number) => ({ kind: 'expense' as const, amountCents: 2550, date: '2026-12-10', description: 'Farmers market', accountId, categoryId: null });
+
+  it('files an entry left without a category by a matching merchant rule (#16)', async () => {
+    const { db, checking, spending } = await setup();
+    // The rule comes from picking "always use this" on a first entry, as in the QA run.
+    const first = await addManualTransaction(db, base(checking));
+    await setTransactionCategory(db, first, spending.id, true);
+    expect(await db.select({ match: rules.match }).from(rules)).toEqual([{ match: 'Farmers market' }]);
+    const second = await addManualTransaction(db, { ...base(checking), date: '2026-12-12', description: 'FARMERS MARKET downtown' });
+    const [row] = await db.select().from(transactions).where(eq(transactions.id, second));
+    expect(row).toMatchObject({ categoryId: spending.id, categorizedBy: 'rule' });
+  });
+
+  it('keeps the category you picked over a rule, and never files money in under a spending rule (#16)', async () => {
+    const { db, checking, spending, paycheck } = await setup();
+    const groceries = (await db.select().from(categories)).find((c) => c.kind === 'expense' && c.id !== spending.id)!;
+    await createRule(db, 'Farmers', spending.id);
+    const picked = await addManualTransaction(db, { ...base(checking), categoryId: groceries.id });
+    let [row] = await db.select().from(transactions).where(eq(transactions.id, picked));
+    expect(row).toMatchObject({ categoryId: groceries.id, categorizedBy: 'user' });
+    const income = await addManualTransaction(db, { ...base(checking), kind: 'income', description: 'Farmers co-op refund' });
+    [row] = await db.select().from(transactions).where(eq(transactions.id, income));
+    expect(row).toMatchObject({ categoryId: null, categorizedBy: null });
+    // An income rule does file a deposit.
+    await createRule(db, 'Payroll', paycheck.id);
+    const pay = await addManualTransaction(db, { ...base(checking), kind: 'income', description: 'Payroll bonus' });
+    [row] = await db.select().from(transactions).where(eq(transactions.id, pay));
+    expect(row).toMatchObject({ categoryId: paycheck.id, categorizedBy: 'rule' });
+  });
+
+  it('asks before saving a second copy of the same entry (#18)', async () => {
+    const { db, checking } = await setup();
+    const first = await saveManualEntry(db, base(checking), null);
+    expect(first.duplicate).toBeNull();
+    const again = await saveManualEntry(db, { ...base(checking), date: '2026-12-11', description: 'farmers market' }, null);
+    expect(again.id).toBeNull();
+    expect(again.duplicate).toMatchObject({ id: first.id, date: '2026-12-10', amountCents: -2550, name: 'Farmers market', accountName: 'Rewards Checking' });
+    expect(await db.select().from(transactions)).toHaveLength(1);
+    const anyway = await saveManualEntry(db, { ...base(checking), date: '2026-12-11' }, null, true);
+    expect(anyway.id).toBeGreaterThan(0);
+    expect(await db.select().from(transactions)).toHaveLength(2);
+  });
+
+  it('does not call it a duplicate when the amount, account, date or description differs (#18)', async () => {
+    const { db, checking } = await setup();
+    await addManualTransaction(db, base(checking));
+    expect(await findManualDuplicate(db, { ...base(checking), amountCents: 2551 })).toBeNull();
+    expect(await findManualDuplicate(db, { ...base(checking), date: '2026-12-12' })).toBeNull();
+    expect(await findManualDuplicate(db, { ...base(checking), description: 'Babysitter' })).toBeNull();
+    expect(await findManualDuplicate(db, { ...base(checking), kind: 'income' })).toBeNull();
+    // Cash before the Cash account exists has nothing to repeat.
+    expect(await findManualDuplicate(db, base(CASH_CHOICE))).toBeNull();
+    await addManualTransaction(db, base(CASH_CHOICE));
+    expect(await findManualDuplicate(db, base(CASH_CHOICE))).not.toBeNull();
+  });
+
+  it('refuses a date more than a year ahead (#8)', async () => {
+    const { db, checking } = await setup();
+    await expect(addManualTransaction(db, { ...base(checking), date: '2099-12-01' })).rejects.toThrow(/more than a year away/);
+    await expect(saveManualEntry(db, { ...base(checking), date: '2099-12-01' }, null)).rejects.toThrow(/more than a year away/);
+    await expect(addManualTransaction(db, { ...base(checking), date: '1925-01-01' })).rejects.toThrow(/too far in the past/);
   });
 });

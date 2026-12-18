@@ -1,12 +1,29 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, useTransition } from 'react';
 import { saveColorTheme, saveThemeAppIcon } from '@/app/actions';
-import { swatchBackground, themeIconBase, THEMES, type Theme, type ThemeKey } from '@/lib/themes';
+import { useToast } from '@/components/Feedback';
+import { HueSlider } from '@/components/HueSlider';
+import {
+  chooseTheme,
+  hueThemeKey,
+  swatchBackground,
+  slideTheme,
+  themeAttributes,
+  themeHue,
+  themeIconBase,
+  themePicker,
+  THEMES,
+  type Theme,
+  type ThemeKey,
+} from '@/lib/themes';
 
 const MAIN = THEMES.filter((t) => !t.fun);
 const FUN = THEMES.filter((t) => t.fun);
+/** The --hue-* variables a slider-picked theme puts on the wrapper, to clear when switching away. */
+const HUE_VARS = Object.keys(themeAttributes(hueThemeKey(0)).style ?? {});
 
 /**
  * Pick Tally's color theme. The choice shows right away (the wrapper's data-theme is switched in the
@@ -14,10 +31,15 @@ const FUN = THEMES.filter((t) => t.fun);
  */
 export function ThemeSettings({ theme, appIcon }: { theme: ThemeKey; appIcon: boolean }) {
   const router = useRouter();
-  const [current, setCurrent] = useState<ThemeKey>(theme);
+  // What's chosen, what the page shows (a color being slid differs until it's let go) and where the
+  // slider sits, changed only through the helpers in src/lib/themes.ts.
+  const [picker, setPicker] = useState(() => themePicker(theme));
+  const current = picker.chosen;
+  const hue = picker.hue;
   const [iconOn, setIconOn] = useState(appIcon);
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
+  const toast = useToast();
   const [open, setOpen] = useState(false);
   const detailsRef = useRef<HTMLDetailsElement>(null);
 
@@ -38,30 +60,42 @@ export function ThemeSettings({ theme, appIcon }: { theme: ThemeKey; appIcon: bo
     };
   }, [open]);
 
+  // Radios and the slider's ring follow what's shown, so a named theme can be tapped again after sliding.
+  const picked = themeHue(picker.shown) !== null;
+
   const apply = (key: ThemeKey) => {
-    document.querySelector('[data-theme]')?.setAttribute('data-theme', key);
+    const wrapper = document.querySelector<HTMLElement>('[data-theme]');
+    if (!wrapper) return;
+    const { 'data-theme': attribute, style } = themeAttributes(key);
+    wrapper.setAttribute('data-theme', attribute);
+    for (const name of HUE_VARS) wrapper.style.removeProperty(name);
+    for (const [name, value] of Object.entries(style ?? {})) wrapper.style.setProperty(name, value);
   };
 
   const choose = (key: ThemeKey) => {
-    if (key === current) return;
-    const before = current;
-    setCurrent(key);
+    const before = picker.chosen;
+    const { next, paint, save } = chooseTheme(picker, key);
+    setPicker(next);
+    // A named theme replaces a color still being slid even when it was already the saved one.
+    if (paint) apply(key);
+    if (!save) return;
     setError(null);
-    apply(key);
     start(async () => {
-      const result = await saveColorTheme(key);
+      const result = await saveColorTheme(key).catch(offline);
       if (!result.ok) {
-        setCurrent(before);
+        setPicker(themePicker(before));
         apply(before);
         setError(result.error);
+        toast.error(result.error);
         return;
       }
+      toast.success('Saved: theme changed on all your devices');
       router.refresh();
     });
   };
 
   const option = (t: Theme) => {
-    const checked = current === t.key;
+    const checked = picker.shown === t.key;
     return (
       <label
         key={t.key}
@@ -87,18 +121,20 @@ export function ThemeSettings({ theme, appIcon }: { theme: ThemeKey; appIcon: bo
     );
   };
 
-  const funPick = FUN.find((t) => t.key === current);
+  const funPick = FUN.find((t) => t.key === picker.shown);
 
   const toggleIcon = (on: boolean) => {
     setIconOn(on);
     setError(null);
     start(async () => {
-      const result = await saveThemeAppIcon(on);
+      const result = await saveThemeAppIcon(on).catch(offline);
       if (!result.ok) {
         setIconOn(!on);
         setError(result.error);
+        toast.error(result.error);
         return;
       }
+      toast.success(on ? 'Saved: the app icon follows your theme' : 'Saved: the app icon is back to the original');
       router.refresh();
     });
   };
@@ -142,6 +178,17 @@ export function ThemeSettings({ theme, appIcon }: { theme: ThemeKey; appIcon: bo
           {FUN.map(option)}
         </div>
       </details>
+      <p className="mt-3 mb-1.5 text-xs text-muted">Or slide along the spectrum to pick your own color.</p>
+      <HueSlider
+        hue={hue}
+        picked={picked}
+        label="Your own theme color"
+        onChange={(h) => {
+          setPicker((p) => slideTheme(p, h));
+          apply(hueThemeKey(h));
+        }}
+        onDone={(h) => choose(hueThemeKey(h))}
+      />
       <label className="mt-3 flex cursor-pointer items-start gap-3 rounded-xl border border-line bg-surface px-3 py-2.5 text-sm">
         <input
           type="checkbox"

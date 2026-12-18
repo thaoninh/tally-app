@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import type { ReactNode } from 'react';
+import { Suspense, type CSSProperties, type ReactNode } from 'react';
 import { Shell } from '@/components/Shell';
 import { AgentShell } from '@/components/agent/AgentShell';
 import { getDb } from '@/db';
@@ -9,12 +9,13 @@ import { reviewCount } from '@/server/data';
 import { refreshManualLoans } from '@/server/loans';
 import { myFeatures } from '@/server/features';
 import { getColorTheme, getThemeChoice } from '@/server/mutations';
-import { DEFAULT_THEME, themeIconBase } from '@/lib/themes';
+import { DEFAULT_THEME, themeAttributes, themeIconBase } from '@/lib/themes';
 import { appName as currentAppName } from '@/lib/app-name';
 import { aboutMinutes } from '@/lib/getting-started';
 import { gettingStarted } from '@/server/self-host';
 import { isSelfHosted } from '@/server/setup-key';
 import { SetupBanner } from '@/components/GettingStarted';
+import { NavProgress, PageLoading } from '@/components/Loading';
 
 // Connecting a bank pulls up to two years of history, which can take a while.
 export const maxDuration = 300;
@@ -57,18 +58,28 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
       <SetupBanner text={`${setup.left} setup step${setup.left === 1 ? '' : 's'} left · ${aboutMinutes(setup.minutesLeft)}`} />
     ) : null;
   // The color theme (Settings → Features) sets the accent colors for everything inside.
+  const { style, ...attributes } = themeAttributes(theme);
   return (
-    <div data-theme={theme} className="min-h-dvh bg-bg text-ink">
+    <div {...attributes} style={style as CSSProperties | undefined} className="min-h-dvh bg-bg text-ink">
+      {/* Moving between pages, the page on screen stays until the next one is ready and a thin bar at
+          the top shows it's on its way (QA 2026-12-18: a loading.tsx skeleton flashed over content
+          already on screen). The skeleton below is only for opening the app, before anything shows:
+          one Suspense around every page, never re-created by a navigation, so React keeps the page
+          shown while the next one loads instead of falling back to it. Don't add loading.tsx files
+          under (app): each makes a new boundary per page, which shows its skeleton on every visit. */}
+      <Suspense fallback={null}>
+        <NavProgress />
+      </Suspense>
       {/* Tally agent (bug #35): Home is a chat and the pages sit behind a menu. */}
       {features.has('agent') ? (
         <AgentShell unread={unread} features={[...features]} appName={name}>
           {banner}
-          {children}
+          <Suspense fallback={<PageLoading />}>{children}</Suspense>
         </AgentShell>
       ) : (
         <Shell reviewCount={count} unread={unread} features={[...features]} appName={name}>
           {banner}
-          {children}
+          <Suspense fallback={<PageLoading />}>{children}</Suspense>
         </Shell>
       )}
     </div>

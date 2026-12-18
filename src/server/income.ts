@@ -1,10 +1,15 @@
-import { and, asc, between, eq, gt } from 'drizzle-orm';
+import { and, asc, between, eq, gt, ne } from 'drizzle-orm';
 import type { Db } from '@/db';
-import { accounts, categories, incomeSources, transactions, type Area, type IncomeFrequency } from '@/db/schema';
+import { accounts, categories, incomeSources, transactions, user, type Area, type IncomeFrequency } from '@/db/schema';
 import { incomeDates } from '@/lib/income';
 import { todayIso } from '@/lib/format';
 
-export type IncomeSourceRow = typeof incomeSources.$inferSelect & { categoryName: string | null; area: Area };
+export type IncomeSourceRow = typeof incomeSources.$inferSelect & {
+  categoryName: string | null;
+  area: Area;
+  /** The name of whoever last turned it on or off, when Tally knows. */
+  enabledChangedByName: string | null;
+};
 
 export type IncomeInput = {
   name: string;
@@ -42,11 +47,12 @@ async function paycheckCategory(db: Db) {
 
 export async function listIncomeSources(db: Db): Promise<IncomeSourceRow[]> {
   const rows = await db
-    .select({ s: incomeSources, categoryName: categories.name, area: categories.area })
+    .select({ s: incomeSources, categoryName: categories.name, area: categories.area, changedBy: user.name })
     .from(incomeSources)
     .leftJoin(categories, eq(categories.id, incomeSources.categoryId))
+    .leftJoin(user, eq(user.id, incomeSources.enabledChangedBy))
     .orderBy(asc(incomeSources.createdAt), asc(incomeSources.id));
-  return rows.map((r) => ({ ...r.s, categoryName: r.categoryName, area: r.area ?? 'job' }));
+  return rows.map((r) => ({ ...r.s, categoryName: r.categoryName, area: r.area ?? 'job', enabledChangedByName: r.changedBy }));
 }
 
 export async function createIncomeSource(db: Db, input: IncomeInput) {
@@ -57,10 +63,15 @@ export async function createIncomeSource(db: Db, input: IncomeInput) {
   return row!.id;
 }
 
+/**
+ * Changes what a source is (name, amount, dates, category). Never its on/off switch: `enabled` is
+ * ignored here, so saving an edit can't turn income off (QA 2026-12-18); use `setIncomeSourceEnabled`.
+ */
 export async function updateIncomeSource(db: Db, id: number, input: Partial<IncomeInput>) {
+  const { enabled: _ignored, ...fields } = input;
   await db
     .update(incomeSources)
-    .set({ ...input, ...(input.name !== undefined && { name: input.name.trim() }), updatedAt: new Date() })
+    .set({ ...fields, ...(fields.name !== undefined && { name: fields.name.trim() }), updatedAt: new Date() })
     .where(eq(incomeSources.id, id));
 }
 
@@ -68,9 +79,29 @@ export async function deleteIncomeSource(db: Db, id: number) {
   await db.delete(incomeSources).where(eq(incomeSources.id, id));
 }
 
-/** Turns every income source on or off at once. */
-export async function setAllIncomeSources(db: Db, enabled: boolean) {
-  await db.update(incomeSources).set({ enabled, updatedAt: new Date() });
+/**
+ * Turns one source on or off, noting when and by whom. Nothing is written when it's already that
+ * way, so the "Turned off by …" line keeps the real change. Returns whether it changed.
+ */
+export async function setIncomeSourceEnabled(db: Db, id: number, enabled: boolean, by: string | null): Promise<boolean> {
+  const now = new Date();
+  const changed = await db
+    .update(incomeSources)
+    .set({ enabled, enabledChangedAt: now, enabledChangedBy: by, updatedAt: now })
+    .where(and(eq(incomeSources.id, id), ne(incomeSources.enabled, enabled)))
+    .returning({ id: incomeSources.id });
+  return changed.length > 0;
+}
+
+/** Turns every income source on or off at once (only the ones that aren't already); returns how many changed. */
+export async function setAllIncomeSources(db: Db, enabled: boolean, by: string | null = null): Promise<number> {
+  const now = new Date();
+  const changed = await db
+    .update(incomeSources)
+    .set({ enabled, enabledChangedAt: now, enabledChangedBy: by, updatedAt: now })
+    .where(ne(incomeSources.enabled, enabled))
+    .returning({ id: incomeSources.id });
+  return changed.length;
 }
 
 /** Each on source's scheduled deposits from `from` to `to`, with no check against your transactions. */

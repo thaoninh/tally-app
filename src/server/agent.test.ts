@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accounts, agentMessages, categories, holdings, priceHistory, securities, transactions, user } from '@/db/schema';
 import type { AgentEvent } from '@/lib/agent/events';
 import type { Panel } from '@/lib/agent/panels';
-import { netWorthOf } from '@/lib/net-worth';
+import { repeatedParagraphs } from '@/lib/agent/said';
+import { balanceSheetOf, netWorthOf, netWorthStatement } from '@/lib/net-worth';
 import { summarize } from '@/lib/summary';
 import { AiFailure } from './ai';
 import { chatMessages, fallbackNote, MAX_ROUNDS, runAgent, type AgentDeps } from './agent';
@@ -144,7 +145,7 @@ describe('Tally agent', () => {
     const sent = model.turns[0]!.contents.map((c) => [c.role, c.parts[0]!.text]);
     expect(sent.slice(0, 2)).toEqual([
       ['user', 'What’s my net worth?'],
-      ['model', 'About $7,800.'],
+      ['model', 'Assets $9,000.00 (cash) − liabilities $1,200.00 (credit cards) = net worth $7,800.00, as of Dec 4, 2026, from your account balances.\n\nAbout $7,800.'],
     ]);
     expect(sent[2]![1]).toMatch(/^And compared with last month\?/);
     // Someone else's chat id starts a new chat instead.
@@ -164,12 +165,131 @@ describe('Tally agent', () => {
     expect(r.panels).toHaveLength(1);
   });
 
+  it('says the net worth sentence once when the Forecast and net worth both carry it, even if Gemini repeats it (polish 2026-12-18 A4)', async () => {
+    const { db } = await setup();
+    await setFeatures(db, 'A', ['agent', 'forecast']);
+    const statement = 'Assets $9,000.00 (cash) − liabilities $1,200.00 (credit cards) = net worth $7,800.00, as of Dec 4, 2026, from your account balances.';
+    const both = () => [{ functionCall: { name: 'forecast', args: {} } }, { functionCall: { name: 'net_worth', args: {} } }];
+    const model = scripted(both, say(`${statement} You’re saving about a third of what comes in.`));
+    await ask(db, 'How am I doing?', { model });
+    const [, answer] = await db.select().from(agentMessages).orderBy(agentMessages.id);
+    expect(answer!.text.match(/= net worth/g)).toHaveLength(1);
+    expect(answer!.text).toBe(`${statement}\n\nYou’re saving about a third of what comes in.`);
+    // Neither tool hands Gemini the sentence to copy back (QA 2026-12-18 F2), only the figures.
+    const responses = model.turns[1]!.contents.at(-1)!.parts.map((p) => JSON.stringify(p.functionResponse?.response));
+    expect(responses).toHaveLength(2);
+    for (const r of responses) expect(r).not.toContain('= net worth $7,800.00');
+  });
+
+  it('never shows a paragraph twice when Gemini rewrites Tally’s sentence with bold figures (QA 2026-12-18 F2, “How am I doing?”)', async () => {
+    const { db } = await setup();
+    await setFeatures(db, 'A', ['agent', 'forecast']);
+    const sheet = balanceSheetOf(await listAccounts(db));
+    const statement = netWorthStatement(sheet, today);
+    // What staging showed: the Assets paragraph again, marked up, then Gemini's own words.
+    const rewritten = 'Assets **$9,000.00** (cash) - liabilities **$1,200.00** (credit cards) = net worth **$7,800.00**, as of Dec 4, 2026, from your account balances.';
+    const both = () => [{ functionCall: { name: 'forecast', args: {} } }, { functionCall: { name: 'net_worth', args: {} } }];
+    const chunks = (t: Turn) => {
+      const text = `${rewritten}\n\nYour assets total **$9,000** against $1,200.00 owed. You’re saving about a third of what comes in.`;
+      for (const piece of text.match(/.{1,9}/gs)!) t.onText(piece);
+      return [{ text }];
+    };
+    const r = await ask(db, 'How am I doing?', { model: scripted(both, chunks) });
+    const [, answer] = await db.select().from(agentMessages).orderBy(agentMessages.id);
+    expect(answer!.text).toBe(`${statement}\n\nYou’re saving about a third of what comes in.`);
+    // What streamed says it once too (nothing for the screen to take back), and no paragraph repeats.
+    expect(r.text.trim()).toBe(answer!.text);
+    expect(r.done!.text).toBeUndefined();
+    expect(repeatedParagraphs(answer!.text)).toEqual([]);
+    // The Assets figure is the balance sheet's (Accounts and Home), once.
+    expect(sheet.assetsCents).toBe(900_000);
+    expect(answer!.text.match(/\$9,000\.00/g)).toHaveLength(1);
+    expect(panelOf(r.panels, 'networth')).toMatchObject({ assetsCents: sheet.assetsCents, netWorthCents: sheet.netWorthCents });
+  });
+
+  it('treats an answer that only restated Tally’s sentence as answered, not as Gemini failing', async () => {
+    const { db } = await setup();
+    const rewritten = 'Assets **$9,000.00** (cash) - liabilities **$1,200.00** (credit cards) = net worth **$7,800.00**.';
+    const r = await ask(db, 'What’s my net worth?', { model: scripted(say(rewritten)) });
+    expect(r.done).toMatchObject({ via: 'gemini' });
+    expect(r.done!.note).toBeUndefined();
+    expect(r.text.match(/net worth/g)).toHaveLength(1);
+  });
+
+  it('doesn’t add the net worth sentence again when Gemini already wrote it from the Forecast', async () => {
+    const { db } = await setup();
+    await setFeatures(db, 'A', ['agent', 'forecast']);
+    const statement = 'Assets $9,000.00 (cash) − liabilities $1,200.00 (credit cards) = net worth $7,800.00, as of Dec 4, 2026, from your account balances.';
+    const model = scripted(call('forecast'), (t) => {
+      t.onText(statement);
+      return [{ text: statement }, { functionCall: { name: 'net_worth', args: {} } }];
+    }, say(' Up from last year.'));
+    const r = await ask(db, 'How am I doing?', { model });
+    expect(r.text.match(/= net worth/g)).toHaveLength(1);
+  });
+
+  it('shows on screen what it saves: a repeat Gemini writes is left out while it streams (QA 2026-12-18 F2)', async () => {
+    const { db } = await setup();
+    await setFeatures(db, 'A', ['agent', 'forecast']);
+    const statement = 'Assets $9,000.00 (cash) − liabilities $1,200.00 (credit cards) = net worth $7,800.00, as of Dec 4, 2026, from your account balances.';
+    const both = () => [{ functionCall: { name: 'forecast', args: {} } }, { functionCall: { name: 'net_worth', args: {} } }];
+    const model = scripted(both, say(`${statement} You’re saving about a third of what comes in.`));
+    const r = await ask(db, 'How am I doing?', { model });
+    const [, answer] = await db.select().from(agentMessages).orderBy(agentMessages.id);
+    expect(r.text.trim()).toBe(answer!.text);
+    expect(r.text.match(/= net worth/g)).toHaveLength(1);
+    expect(r.done!.text).toBeUndefined();
+  });
+
+  it('leaves the streamed answer alone when nothing was taken out', async () => {
+    const { db } = await setup();
+    const model = scripted(say('You spent **$727.50** in November, mostly on a flight.'));
+    const r = await ask(db, 'Where did my money go in November?', { model });
+    expect(r.done!.text).toBeUndefined();
+  });
+
+  it('answers a search that names a category with both totals and what makes the difference (polish 2026-12-18 A4)', async () => {
+    const { db, card } = await setup();
+    const cats = await db.select().from(categories);
+    const cat = (name: string) => cats.find((c) => c.name === name && c.kind === 'expense')!.id;
+    const add = (date: string, amountCents: number, name: string, categoryId: number) =>
+      db.insert(transactions).values({ accountId: card, date, amountCents, name, merchant: name, plaidTransactionId: `${name}-${date}`, categoryId });
+    await add('2026-11-05', -500, 'Blue Bottle Coffee', cat('Coffee'));
+    await add('2026-11-06', -650, 'Starbucks', cat('Coffee'));
+    await add('2026-11-07', -2000, 'Coffee beans', cat('Groceries'));
+    const sentence =
+      'Transactions with “coffee” in the name: $25.00 out (2). The Coffee category, as Cash flow counts it: $11.50 out (2). ' +
+      'The $13.50 difference: “coffee” in the name but not in Coffee: Coffee beans $20.00 out (Groceries); in Coffee without “coffee” in the name: Starbucks $6.50 out.';
+    // The category total is Cash flow's own.
+    const coffee = (await flows(db, '2026-01-01', today)).filter((r) => r.categoryId === cat('Coffee')).reduce((s, r) => s + r.cents, 0);
+    expect(coffee).toBe(1150);
+
+    const builtIn = await ask(db, 'show me coffee transactions');
+    expect(builtIn.text).toBe(sentence);
+
+    const model = scripted(call('find_transactions', { query: 'coffee', from: '2026-01-01', to: today }), say(`${sentence} Mostly Blue Bottle.`));
+    await ask(db, 'How much did I spend on coffee this year?', { model });
+    const answer = (await db.select().from(agentMessages).orderBy(agentMessages.id)).at(-1)!;
+    expect(answer.text).toBe(`${sentence}\n\nMostly Blue Bottle.`);
+
+    // QA 2026-12-18 F2: Gemini wrote the paragraph again with straight quotes and bold totals, and both
+    // showed. Gemini never gets the sentence now, and a copy it writes anyway isn't shown.
+    const rewritten = sentence.replace(/[“”]/g, '"').replace('$25.00', '**$25.00**').replace('$11.50', '**$11.50**');
+    const again = scripted(call('find_transactions', { query: 'coffee', from: '2026-01-01', to: today }), say(`${rewritten}\n\nMostly Blue Bottle.`));
+    const r = await ask(db, 'How much did I spend on coffee this year?', { model: again });
+    expect(JSON.stringify(again.turns[1]!.contents.at(-1))).not.toContain('in the name: $25.00');
+    const latest = (await db.select().from(agentMessages).orderBy(agentMessages.id)).at(-1)!;
+    expect(latest.text).toBe(`${sentence}\n\nMostly Blue Bottle.`);
+    expect(r.text.trim()).toBe(latest.text);
+    expect(repeatedParagraphs(latest.text)).toEqual([]);
+  });
+
   it('answers with the built-in reader when Gemini isn’t set up, with Home’s net worth', async () => {
     const { db } = await setup();
     const r = await ask(db, 'What is my net worth?');
     const t = netWorthOf(await listAccounts(db));
     expect(panelOf(r.panels, 'networth')).toMatchObject({ netWorthCents: t.netWorthCents, assetsCents: 900_000, debtsCents: -120_000 });
-    expect(r.text).toBe('Your net worth is $7,800.00: $9,000.00 in assets and $1,200.00 in debts.');
+    expect(r.text).toBe('Assets $9,000.00 (cash) − liabilities $1,200.00 (credit cards) = net worth $7,800.00, as of Dec 4, 2026, from your account balances.');
     expect(r.done).toMatchObject({ via: 'built-in', note: 'Gemini isn’t set up, so this is the short version.' });
   });
 
@@ -181,7 +301,9 @@ describe('Tally agent', () => {
     const r = await ask(db, 'Anything I should know about?', { model });
     // Net worth (Gemini's pick) is said, then the built-in reader's own picks are looked up.
     expect(r.events.filter((e) => e.type === 'step')).toHaveLength(3);
-    expect(r.text).toMatch(/^Your net worth is \$7,800.00/);
+    expect(r.text).toMatch(/^Assets \$9,000.00 \(cash\) − liabilities \$1,200.00 \(credit cards\) = net worth \$7,800.00, as of Dec 4, 2026, from your account balances.\n\nDecember 2026 so far/);
+    // Tally's net worth sentence is said once, not again by the built-in reader.
+    expect(r.text.match(/= net worth/g)).toHaveLength(1);
     expect(r.done?.note).toBe('Gemini took too long, so this is the short version. Ask again for the full answer.');
     const [, answer] = await db.select().from(agentMessages).orderBy(agentMessages.id);
     expect(answer!.via).toBe('built-in');

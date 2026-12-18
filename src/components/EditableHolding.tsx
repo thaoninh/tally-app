@@ -1,5 +1,6 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { useRouter } from 'next/navigation';
 import { useState, useTransition, type ReactNode } from 'react';
 import { saveHoldingOverride } from '@/app/actions';
@@ -56,7 +57,7 @@ export function EditableHolding({
 
   const save = (input: Parameters<typeof saveHoldingOverride>[2]) =>
     start(async () => {
-      const result = await saveHoldingOverride(accountId, securityId, input);
+      const result = await saveHoldingOverride(accountId, securityId, input).catch(offline);
       if (!result.ok) return setMessage(result.error);
       setMessage(null);
       setOpen(false);

@@ -4,7 +4,7 @@ import { accounts, assistantRequests, categories, incomeSources, rules, stoppedP
 import { AiFailure } from './ai';
 import { askTally, ASSISTANT_DAILY_LIMIT, confirmTally, recentTally, refineTally, undoTally, type Card, type Reader } from './assistant';
 import { createIncomeSource } from './income';
-import { addManualTransaction } from './manual-transactions';
+import { addManualTransaction, CASH_CHOICE } from './manual-transactions';
 import { setFeatures } from './mutations';
 import { addManualAccount } from './statement-import';
 import { testDb } from './test-db';
@@ -64,18 +64,21 @@ describe('Ask Tally: turned off by default', () => {
 
 describe('Ask Tally: one-time income and expenses', () => {
   it('turns “income of $400 for November 20” into a card for 11/20/2026, and adds it only on confirm', async () => {
-    const { db, checking, cat } = await setup();
+    const { db, cat } = await setup();
     const [card] = await askTally(db, 'A', 'I need to enter an income of $400 for the date November 20', gemini({ tool: 'addEntry', kind: 'income', amount: 400, date: 'November 20' }), today, now);
     const p = proposalOf(card);
     expect(p.title).toBe('Add one-time income');
-    expect(p.form).toMatchObject({ kind: 'income', amountCents: 40000, date: '2026-11-20', account: { selected: checking }, category: { selected: cat('Paycheck', 'income').id } });
+    // Nothing added by hand yet, so Cash (the form's default too, QA 2026-12-18 B7), not Rewards Checking by its type.
+    expect(p.form).toMatchObject({ kind: 'income', amountCents: 40000, date: '2026-11-20', account: { selected: CASH_CHOICE }, category: { selected: cat('Paycheck', 'income').id } });
     expect(p.ready).toBe(true);
     expect(await db.select().from(transactions).where(eq(transactions.source, 'manual'))).toHaveLength(0);
 
     const done = await confirmTally(db, 'A', card!.requestId, {}, today);
     expect(done.result).toBe('Added income of $400.00 on Fri, Nov 20, 2026: Paycheck.');
     const [row] = await db.select().from(transactions).where(eq(transactions.source, 'manual'));
-    expect(row).toMatchObject({ amountCents: 40000, date: '2026-11-20', accountId: checking, createdBy: 'A', categoryId: cat('Paycheck', 'income').id });
+    expect(row).toMatchObject({ amountCents: 40000, date: '2026-11-20', createdBy: 'A', categoryId: cat('Paycheck', 'income').id });
+    const [cash] = await db.select().from(accounts).where(eq(accounts.id, row!.accountId));
+    expect(cash).toMatchObject({ name: 'Cash', mask: null });
 
     await expect(confirmTally(db, 'A', card!.requestId, {}, today)).rejects.toThrow(/already made/);
     expect(await undoTally(db, 'A', card!.requestId, today)).toBe('Removed the entry.');
@@ -126,6 +129,23 @@ describe('Ask Tally: one-time income and expenses', () => {
     expect(row).toMatchObject({ amountCents: -2500, date: '2026-12-01', name: 'Babysitter', accountId: checking });
   });
 
+  it('refuses an amount over $100,000,000 in plain words, and takes the limit itself (polish 2026-12-18 A1)', async () => {
+    const { db, checking } = await setup();
+    // Gemini's dollars past the limit are dropped, so the card reads the sentence's amount and refuses it.
+    for (const reader of [null, gemini({ tool: 'addEntry', kind: 'expense', amount: 999_999_999_999, account: 'Rewards Checking' })]) {
+      const [card] = await askTally(db, 'A', 'spent $999,999,999,999 on a boat yesterday', reader, today, now);
+      const p = proposalOf(card);
+      expect(p.form?.amountCents).toBe(999_999_999_999_00);
+      expect(p).toMatchObject({ ready: false, missing: 'Amount must be $100,000,000 or less.' });
+      await expect(confirmTally(db, 'A', card!.requestId, { accountId: checking }, today)).rejects.toThrow('Amount must be $100,000,000 or less.');
+    }
+    const [atLimit] = await askTally(db, 'A', 'x', gemini({ tool: 'addEntry', kind: 'income', amount: 100_000_000, date: 'Dec 1' }), today, now);
+    expect(proposalOf(atLimit).form?.amountCents).toBe(100_000_000_00);
+    await confirmTally(db, 'A', atLimit!.requestId, { accountId: checking }, today);
+    const [row] = await db.select().from(transactions).where(eq(transactions.source, 'manual'));
+    expect(row!.amountCents).toBe(100_000_000_00);
+  });
+
   it('won’t put a hand entry in a Plaid account, and points out a possible second copy', async () => {
     const { db, checking, bank } = await setup();
     await addManualTransaction(db, { kind: 'income', amountCents: 40000, date: '2026-11-19', description: 'Bonus', accountId: checking, categoryId: null });
@@ -140,11 +160,11 @@ describe('Ask Tally: one-time income and expenses', () => {
   it('edits an entry added by hand: asks which one when several fit, then shows before and after', async () => {
     const { db, checking } = await setup();
     const first = await addManualTransaction(db, { kind: 'income', amountCents: 40000, date: '2026-11-20', description: 'Bonus', accountId: checking, categoryId: null }, 'A');
-    await addManualTransaction(db, { kind: 'income', amountCents: 40000, date: '2026-11-21', description: 'Gift', accountId: checking, categoryId: null }, 'A');
+    await addManualTransaction(db, { kind: 'income', amountCents: 40000, date: '2026-11-20', description: 'Gift', accountId: checking, categoryId: null }, 'A');
     const [card] = await askTally(db, 'A', 'change the $400 on Nov 20 to $450', gemini({ tool: 'editEntry', findAmount: 400, findDate: 'Nov 20', amount: 450 }), today, now);
     const p = proposalOf(card);
     expect(p.ready).toBe(false);
-    expect(p.targets?.options.map((o) => o.label)).toEqual(['Bonus', 'Gift']);
+    expect(p.targets?.options.map((o) => o.label).sort()).toEqual(['Bonus', 'Gift']);
 
     const picked = proposalOf(await refineTally(db, 'A', card!.requestId, { targets: [String(first)] }, today));
     expect(picked.lines).toContainEqual({ label: 'Amount', before: '$400.00', value: '$450.00' });
@@ -170,6 +190,105 @@ describe('Ask Tally: one-time income and expenses', () => {
     expect((await db.select().from(transactions).where(eq(transactions.id, id)))[0]).toMatchObject({ name: 'Farmers market', createdBy: 'A', source: 'manual' });
   });
 });
+
+describe('Ask Tally: deleting the entry named, exactly (QA 2026-12-18)', () => {
+  /** Eight hand entries sharing a word with the one named, added before and after it. */
+  async function crowd() {
+    const s = await setup();
+    const add = (description: string, date: string, amountCents = 2500) =>
+      addManualTransaction(s.db, { kind: 'expense', amountCents, date, description, accountId: s.checking, categoryId: null }, 'A');
+    const loose: number[] = [];
+    for (const [i, name] of ['Market run', 'Farmers market snacks', 'Market parking', 'Supermarket', 'Market tips', 'Market coffee', 'Flea market', 'Market lunch'].entries()) {
+      loose.push(await add(name, `2026-11-${String(10 + i).padStart(2, '0')}`));
+    }
+    const id = await add('Farmers market', '2026-11-02', 3500);
+    return { ...s, id, loose };
+  }
+
+  it('picks the exact name among eight loose matches, and Undo still brings it back', async () => {
+    const { db, id } = await crowd();
+    const [card] = await askTally(db, 'A', 'delete the farmers market entry', gemini({ tool: 'deleteEntry', findText: 'farmers market' }), today, now);
+    const p = proposalOf(card);
+    expect(p.ready).toBe(true);
+    expect(p.targets).toBeUndefined();
+    expect(p.warnings).toEqual([]);
+    expect(p.lines[0]).toEqual({ label: 'Entry', value: 'Farmers market' });
+    await confirmTally(db, 'A', card!.requestId, {}, today);
+    expect(await db.select().from(transactions).where(eq(transactions.id, id))).toHaveLength(0);
+    expect(await db.select().from(transactions).where(eq(transactions.source, 'manual'))).toHaveLength(8);
+    expect(await undoTally(db, 'A', card!.requestId, today)).toBe('Brought the entry back.');
+    expect((await db.select().from(transactions).where(eq(transactions.id, id)))[0]).toMatchObject({ name: 'Farmers market', amountCents: -3500 });
+  });
+
+  it('offers only the exact matches when several have the name, never the loose ones', async () => {
+    const { db, checking, id } = await crowd();
+    const twin = await addManualTransaction(db, { kind: 'expense', amountCents: 4000, date: '2026-11-25', description: 'Farmers Market', accountId: checking, categoryId: null }, 'A');
+    const [card] = await askTally(db, 'A', 'x', gemini({ tool: 'deleteEntry', findText: 'Farmers market' }), today, now);
+    const p = proposalOf(card);
+    expect(p.ready).toBe(false);
+    expect(p.targets?.options.map((o) => o.key).sort()).toEqual([String(id), String(twin)].sort());
+    // A pick that wasn't offered (a loose match) is refused.
+    await expect(confirmTally(db, 'A', card!.requestId, { targets: [String((await crowdIds(db))[0])] }, today)).rejects.toThrow(/Pick which entry/);
+    // The exact amount narrows it to one.
+    const [byAmount] = await askTally(db, 'A', 'x', gemini({ tool: 'deleteEntry', findText: 'Farmers market', findAmount: 35 }), today, now);
+    expect(proposalOf(byAmount).lines[0]).toEqual({ label: 'Entry', value: 'Farmers market' });
+    // So does the exact date.
+    const [byDate] = await askTally(db, 'A', 'x', gemini({ tool: 'deleteEntry', findText: 'Farmers market', findDate: 'Nov 25' }), today, now);
+    expect(proposalOf(byDate).lines.find((l) => l.label === 'Amount')?.value).toBe('-$40.00');
+  });
+
+  it('says so when nothing has that name, and labels the close ones as not exact', async () => {
+    const { db, loose } = await crowd();
+    const [card] = await askTally(db, 'A', 'x', gemini({ tool: 'deleteEntry', findText: 'market' }), today, now);
+    const p = proposalOf(card);
+    expect(p.ready).toBe(false);
+    expect(p.warnings[0]).toBe('I couldn\'t find an entry called “market”. These are close, but not an exact match: pick one only if it’s the one you meant.');
+    expect(p.targets?.options.length).toBeGreaterThan(0);
+    expect(p.targets?.options.every((o) => o.detail.startsWith('Not an exact match · '))).toBe(true);
+    expect(p.targets?.selected).toEqual([]);
+    // Even a single close match isn't chosen for the person.
+    const [one] = await askTally(db, 'A', 'x', gemini({ tool: 'deleteEntry', findText: 'supermarket store' }), today, now);
+    expect(proposalOf(one).ready).toBe(false);
+    expect(proposalOf(one).targets?.options.map((o) => o.label)).toEqual(['Supermarket']);
+    // Picking one is allowed, and the card still says it wasn't an exact match.
+    const picked = proposalOf(await refineTally(db, 'A', one!.requestId, { targets: [String(loose[3])] }, today));
+    expect(picked.ready).toBe(true);
+    expect(picked.warnings[0]).toMatch(/^Not an exact match for “supermarket store”/);
+  });
+
+  it('fails honestly when Gemini is busy: nothing deleted, nothing guessed, the sentence can be sent again', async () => {
+    const { db } = await crowd();
+    const busy: Reader = async () => {
+      throw new AiFailure('Gemini had a problem (503: This model is currently experiencing high demand.). Try again in a few minutes.', 'busy');
+    };
+    const before = await db.select().from(transactions);
+    await expect(askTally(db, 'A', 'delete the farmers market entry and the market run one', busy, today, now)).rejects.toThrow(
+      'Gemini is busy right now, so nothing was changed. Your words are still in the box: tap Try again in a minute.',
+    );
+    expect(await db.select().from(transactions)).toEqual(before);
+    expect(await db.select().from(assistantRequests)).toEqual([]);
+  });
+
+  it('reads a plain “delete <name>” without Gemini, still exactly', async () => {
+    const { db, id } = await crowd();
+    const busy: Reader = async () => {
+      throw new AiFailure('Gemini took too long to answer. Try again in a moment.', 'slow');
+    };
+    for (const reader of [null, busy]) {
+      const [card] = await askTally(db, 'A', 'Delete the Farmers market entry', reader, today, now);
+      const p = proposalOf(card);
+      expect(p.title).toBe('Delete an entry you added');
+      expect(p.lines[0]).toEqual({ label: 'Entry', value: 'Farmers market' });
+      expect(p.ready).toBe(true);
+    }
+    expect(await db.select().from(transactions).where(eq(transactions.id, id))).toHaveLength(1);
+  });
+});
+
+async function crowdIds(db: Awaited<ReturnType<typeof setup>>['db']) {
+  const rows = await db.select().from(transactions).where(eq(transactions.name, 'Market run'));
+  return rows.map((r) => r.id);
+}
 
 describe('Ask Tally: categories, rules and marks', () => {
   it('files every match in a month, less the ones unticked, and Undo puts them back', async () => {
@@ -262,6 +381,14 @@ describe('Ask Tally: recurring income and Upcoming', () => {
     expect(p.missing).toBe('Pick how often it comes');
     await confirmTally(db, 'A', card!.requestId, { frequency: 'monthly' }, today);
     expect((await db.select().from(incomeSources))[0]).toMatchObject({ name: 'Property 1 rent', amountCents: 210000, frequency: 'monthly', startDate: '2027-01-01' });
+  });
+
+  it('refuses recurring income over $100,000,000 (polish 2026-12-18 A1)', async () => {
+    const { db } = await setup();
+    const [card] = await askTally(db, 'A', 'add rent of $100,000,000.01 monthly', gemini({ tool: 'addIncomeSource', name: 'Rent', frequency: 'monthly', start: 'Jan 1' }), today, now);
+    expect(proposalOf(card)).toMatchObject({ ready: false, missing: 'Enter the amount of each deposit' });
+    await expect(confirmTally(db, 'A', card!.requestId, { amountCents: 100_000_000_01 }, today)).rejects.toThrow('Amount must be $100,000,000 or less.');
+    expect(await db.select().from(incomeSources)).toHaveLength(0);
   });
 
   it('keeps the old amount before a raise and Undo joins them again', async () => {

@@ -4,7 +4,7 @@ import { categoryLabel } from '@/lib/categories';
 import { AREA_LABELS, money, shortDate } from '@/lib/format';
 import { addDays, parseDate, parsePeriod } from '@/lib/assistant/dates';
 import type { Find } from '@/lib/assistant/draft';
-import { bestMatches, nameScore, normalize } from '@/lib/assistant/match';
+import { bestMatches, nameScore, normalize, sameName } from '@/lib/assistant/match';
 import { entryCategoryGroups } from '@/lib/manual-entry';
 import { listAccounts, listCategories, listTransactions, type CategoryRow, type TransactionRow } from '../data';
 import { manualEntryAccounts, type ManualEntryAccount } from '../manual-transactions';
@@ -64,12 +64,10 @@ export async function resolveCategory(
   const fits = (c: CategoryRow) => c.kind !== 'group' && (!kind || c.kind === kind || c.kind === 'transfer');
   const all = await fileableCategories(ctx);
   const byId = all.find((c) => c.id === want.categoryId);
-  if (byId && fits(byId)) return byId.id;
-  if (want.category) {
-    const [best] = bestMatches(want.category, all.filter(fits), (c) => [c.label, c.name], 0.6);
-    if (best) return best.id;
-  }
-  return null;
+  const [byName] = want.category ? bestMatches(want.category, all.filter(fits), (c) => [c.label, c.name], 0.6) : [];
+  // The name is the person's own word; an id Gemini picked that names something else loses to it.
+  if (byId && fits(byId) && (!byName || byName.id === byId.id || nameScore(want.category!, byId.label) >= 0.6)) return byId.id;
+  return byName?.id ?? null;
 }
 
 /** The Paycheck category, the usual one for income. */
@@ -130,32 +128,40 @@ const STOP_WORDS = new Set(['the', 'a', 'an', 'my', 'charge', 'charges', 'paymen
 /**
  * The transactions a description fits, best first. Words are matched loosely against the store
  * and description; amounts exactly; a date finds a few days either side.
+ *
+ * `exact` are the rows that fit exactly: the same name (when one is given; `sameName`) on the very
+ * date (when one is given). They come first in `rows`, then the rest by how close the name is, so
+ * the row the person named is never pushed off a card by loose matches (QA 2026-12-18).
  */
 export async function findTransactions(
   ctx: Ctx,
   find: Find,
   opts: { manualOnly?: boolean; many?: boolean } = {},
-): Promise<{ rows: TransactionRow[]; vague: boolean }> {
+): Promise<{ rows: TransactionRow[]; exact: TransactionRow[]; vague: boolean }> {
   const vague = !find.text && !find.amountCents && !find.dateText && !find.periodText;
-  if (vague) return { rows: [], vague };
+  if (vague) return { rows: [], exact: [], vague };
   const day = find.dateText ? parseDate(find.dateText, ctx.today, 'past') : null;
   const period = !day && find.periodText ? parsePeriod(find.periodText, ctx.today) : null;
   const from = day ? addDays(day, -NEAR_DAYS) : period ? period.from : opts.many ? undefined : addDays(ctx.today, -RECENT_DAYS);
   const to = day ? addDays(day, NEAR_DAYS) : period?.to;
   const words = find.text ? normalize(find.text).split(' ').filter((w) => w.length > 1 && !STOP_WORDS.has(w)) : [];
+  const text = words.length ? find.text : undefined;
   // The longest word narrows the search in the database; the rest is matched below.
   const q = [...words].sort((a, b) => b.length - a.length)[0];
   let rows = await listTransactions(ctx.db, { q, from, to, limit: 5000 });
-  if (find.text && words.length) rows = rows.filter((r) => Math.max(nameScore(find.text!, r.merchant ?? r.name), nameScore(find.text!, r.name)) >= 0.5);
+  const score = (r: TransactionRow) => (text ? Math.max(nameScore(text, r.merchant ?? r.name), nameScore(text, r.name)) : 1);
+  if (text) rows = rows.filter((r) => score(r) >= 0.5);
   if (find.amountCents) rows = rows.filter((r) => Math.abs(r.amountCents) === find.amountCents);
   if (find.kind) rows = rows.filter((r) => (find.kind === 'income') === r.amountCents > 0);
   if (find.account) rows = rows.filter((r) => nameScore(find.account!, r.accountName) >= 0.5 || nameScore(find.account!, `${r.accountName} ${r.accountMask ?? ''}`) >= 0.5);
   if (opts.manualOnly) rows = rows.filter((r) => r.source === 'manual');
-  if (day) {
-    const gap = (r: TransactionRow) => Math.abs(Date.parse(r.date) - Date.parse(day));
-    rows = [...rows].sort((a, b) => gap(a) - gap(b) || b.date.localeCompare(a.date));
-  }
-  return { rows: rows.slice(0, MAX_TARGETS), vague };
+  const isExact = (r: TransactionRow) => (!text || sameName(text, r.merchant ?? r.name) || sameName(text, r.name)) && (!day || r.date === day);
+  const gap = (r: TransactionRow) => (day ? Math.abs(Date.parse(r.date) - Date.parse(day)) : 0);
+  const ranked = rows
+    .map((r) => ({ r, exact: isExact(r), score: score(r) }))
+    .sort((a, b) => Number(b.exact) - Number(a.exact) || b.score - a.score || gap(a.r) - gap(b.r) || b.r.date.localeCompare(a.r.date));
+  const sorted = ranked.slice(0, MAX_TARGETS);
+  return { rows: sorted.map((x) => x.r), exact: sorted.filter((x) => x.exact).map((x) => x.r), vague };
 }
 
 export const transactionOption = (r: TransactionRow) => ({
@@ -193,13 +199,34 @@ export function chooseTargets(
   return rows.length === 1 ? { chosen: rows, ask: false } : { chosen: [], ask: rows.length > 1 };
 }
 
+/**
+ * The one row a one-row change is about (QA 2026-12-18). Rows that fit exactly win: one is chosen,
+ * several are the only ones offered, and loose matches are never mixed in with them. With none
+ * exact, the loose ones are `loose`: offered to pick from, labelled, and never chosen on their own
+ * when `strict`. A pick must be one of the rows offered.
+ */
+export function chooseOne(
+  found: { rows: TransactionRow[]; exact: TransactionRow[] },
+  choices: { targets?: string[] },
+  strict: boolean,
+): { offered: TransactionRow[]; chosen?: TransactionRow; loose: boolean } {
+  const loose = found.exact.length === 0;
+  const offered = loose ? found.rows : found.exact;
+  const picked = choices.targets?.[0];
+  const chosen = picked !== undefined ? offered.find((r) => String(r.id) === picked) : offered.length === 1 && !(loose && strict) ? offered[0] : undefined;
+  return { offered, chosen, loose };
+}
+
+/** Said with loose matches, so they never pass for the one named. */
+export const NOT_EXACT = 'Not an exact match';
+
 /** Up to this many rows are listed on a card; the rest are counted. */
 export const LISTED = 12;
 
-export function targetsBlock(rows: TransactionRow[], chosen: TransactionRow[], multiple: boolean) {
+export function targetsBlock(rows: TransactionRow[], chosen: TransactionRow[], multiple: boolean, loose = false) {
   const listed = rows.slice(0, multiple ? LISTED : 8);
   return {
-    options: listed.map(transactionOption),
+    options: listed.map(transactionOption).map((o) => (loose ? { ...o, detail: `${NOT_EXACT} · ${o.detail}` } : o)),
     selected: chosen.map((r) => String(r.id)).filter((k) => listed.some((r) => String(r.id) === k)),
     multiple,
     ...(multiple && rows.length > listed.length && { hidden: rows.length - listed.length }),

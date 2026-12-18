@@ -2,7 +2,7 @@ import { ChevronDown } from 'lucide-react';
 import Link from 'next/link';
 import { categoryLabel } from '@/lib/categories';
 import { percentText, type CategoryShare, type Insights } from '@/lib/cashflow-insights';
-import { FLAG_COLORS, money } from '@/lib/format';
+import { FLAG_COLORS, money, signedMoney } from '@/lib/format';
 import type { Period } from '@/lib/periods';
 import type { CategoryRow } from '@/server/data';
 import { CashFlowAdvice } from './CashFlowAdvice';
@@ -58,7 +58,7 @@ export function CashFlowInsights({
       label: overspent ? 'Overspent' : 'Left over',
       value: percentText(i.leftOverOfIncome),
       unit: overspent ? 'of income' : 'saved',
-      note: money(i.leftOver),
+      note: signedMoney(i.leftOver),
       color: overspent ? 'var(--neg)' : 'var(--pos)',
     },
   ];
@@ -69,11 +69,12 @@ export function CashFlowInsights({
         <Empty>No money in or out in {period.label}.</Empty>
       ) : (
         <>
-          <div className="grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-3">
+          {/* Two up on phones (QA 2026-12-18 C5): four full-width cards pushed everything else down. */}
+          <div className="grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-4">
             {stats.map((st) => (
-              <div key={st.label} className="rounded-xl bg-surface-2 p-3" style={{ borderLeft: `4px solid ${st.color}` }}>
-                <p className="text-xs font-medium text-muted">{st.label}</p>
-                <p className="num mt-0.5 text-2xl font-bold" style={st.label === 'Left over' || st.label === 'Overspent' ? { color: st.color } : undefined}>
+              <div key={st.label} className="min-w-0 rounded-xl bg-surface-2 p-2.5 sm:p-3" style={{ borderLeft: `4px solid ${st.color}` }}>
+                <p className="break-words text-xs font-medium text-muted">{st.label}</p>
+                <p className="num mt-0.5 text-xl font-bold sm:text-2xl" style={st.label === 'Left over' || st.label === 'Overspent' ? { color: st.color } : undefined}>
                   {st.value} <span className="text-xs font-medium text-muted">{st.unit}</span>
                 </p>
                 <p className="mt-0.5 text-[11px] leading-tight text-muted">{st.note}</p>
@@ -156,11 +157,12 @@ function CategoryLine({
   return (
     <li>
       <Link href={href} className="block rounded-xl px-2 py-2 transition hover:bg-surface-2">
-        <span className="flex items-center justify-between gap-3 text-sm">
-          <span className="truncate">
+        {/* Full names on up to two lines on a phone (polish 2026-12-18 C5); the amounts stay on one. */}
+        <span className="flex items-start justify-between gap-3 text-sm">
+          <span className="min-w-0 break-words">
             <span aria-hidden>{category?.emoji ?? '❔'}</span> {category ? categoryLabel(category, categories) : 'Needs a category'}
           </span>
-          <span className="num shrink-0">
+          <span className="num shrink-0 whitespace-nowrap text-right">
             <span className="font-medium">{money(c.cents)}</span>{' '}
             <span className="text-muted">{percentText(c.ofSpending)} · {percentText(c.ofIncome)}</span>
           </span>

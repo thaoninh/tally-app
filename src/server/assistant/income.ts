@@ -1,3 +1,4 @@
+import { AMOUNT_TOO_BIG, amountTooBig } from '@/lib/amount-limit';
 import { eq } from 'drizzle-orm';
 import { INCOME_FREQUENCIES, stoppedPredictions, type IncomeFrequency } from '@/db/schema';
 import { addDays, parseDate } from '@/lib/assistant/dates';
@@ -5,7 +6,7 @@ import type { Draft } from '@/lib/assistant/draft';
 import { bestMatches } from '@/lib/assistant/match';
 import { FREQUENCY_LABELS, incomeDates } from '@/lib/income';
 import { longDate, money } from '@/lib/format';
-import { createIncomeSource, deleteIncomeSource, listIncomeSources, updateIncomeSource, type IncomeInput, type IncomeSourceRow } from '../income';
+import { createIncomeSource, deleteIncomeSource, listIncomeSources, setIncomeSourceEnabled, updateIncomeSource, type IncomeInput, type IncomeSourceRow } from '../income';
 import { listStoppedPredictions, resumePrediction, stopPrediction, upcomingPredictions } from '../predictions';
 import { categoryGroups, categoryName, paycheckId, resolveCategory, signedMoney } from './shared';
 import { notReady, type Line, type Proposal, type Tool } from './types';
@@ -54,7 +55,7 @@ export const addIncomeSource: Tool<AddDraft, IncomeInput> = {
       danger: false,
       ready: true,
     };
-    const missing = !amountCents ? 'Enter the amount of each deposit' : !frequency ? 'Pick how often it comes' : !start ? 'Pick the first deposit' : end && start && end < start ? 'The end date is before the first deposit' : null;
+    const missing = !amountCents ? 'Enter the amount of each deposit' : amountTooBig(amountCents) ? AMOUNT_TOO_BIG : !frequency ? 'Pick how often it comes' : !start ? 'Pick the first deposit' : end && start && end < start ? 'The end date is before the first deposit' : null;
     if (missing) return { proposal: { ...proposal, ...notReady(missing) } };
     return { proposal, args: { name, amountCents: amountCents!, frequency: frequency!, startDate: start!, endDate: end, categoryId } };
   },
@@ -156,24 +157,32 @@ export const editIncomeSource: Tool<EditDraft, EditArgs> = {
       }
     }
     if (lines.length === 1) return { reply: { text: 'What should change? For example “my paycheck is now $4,800 starting Jan 1”, “pause Property 2 rent” or “my job ends Mar 31”.' } };
+    const targets = matches.length > 1 ? { options, selected: [String(picked.id)], multiple: false } : undefined;
+    if (d.amountCents && amountTooBig(d.amountCents)) return { proposal: { ...base, lines, warnings, targets, ...notReady(AMOUNT_TOO_BIG) } };
     return {
-      proposal: { ...base, lines, warnings, targets: matches.length > 1 ? { options, selected: [String(picked.id)], multiple: false } : undefined },
+      proposal: { ...base, lines, warnings, targets },
       args: { id: picked.id, before, patch, carryOn },
     };
   },
   async apply(ctx, args) {
     await updateIncomeSource(ctx.db, args.id, args.patch);
+    if (args.patch.enabled !== undefined) await setIncomeSourceEnabled(ctx.db, args.id, args.patch.enabled, ctx.userId);
     const createdId = args.carryOn ? await createIncomeSource(ctx.db, args.carryOn) : null;
     const result = args.carryOn
       ? `${args.before.name} is ${money(args.carryOn.amountCents)} from ${longDate(args.carryOn.startDate)}.`
       : args.patch.enabled === false
         ? `Paused ${args.before.name}.`
         : `Saved ${args.patch.name ?? args.before.name}.`;
-    return { result, undo: { id: args.id, before: args.before, createdId } };
+    return { result, undo: { id: args.id, before: args.before, createdId, fields: Object.keys(args.patch) } };
   },
-  async undo(ctx, data: { id: number; before: Snap; createdId: number | null }) {
+  async undo(ctx, data: { id: number; before: Snap; createdId: number | null; fields?: string[] }) {
     if (data.createdId) await deleteIncomeSource(ctx.db, data.createdId);
-    await updateIncomeSource(ctx.db, data.id, data.before);
+    // Only what this change touched: a full snapshot could switch the source back off after someone
+    // turned it on since (QA 2026-12-18). Changes saved before `fields` was kept never touch on/off.
+    const fields = new Set(data.fields ?? Object.keys(data.before).filter((k) => k !== 'enabled'));
+    const { enabled, ...rest } = data.before;
+    await updateIncomeSource(ctx.db, data.id, Object.fromEntries(Object.entries(rest).filter(([k]) => fields.has(k))));
+    if (fields.has('enabled')) await setIncomeSourceEnabled(ctx.db, data.id, enabled, ctx.userId);
     return 'Put the recurring income back the way it was.';
   },
 };

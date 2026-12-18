@@ -1,12 +1,13 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { Landmark, LineChart, Loader2, LogIn, Plus, RefreshCw } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState, useTransition } from 'react';
 import { usePlaidLink } from 'react-plaid-link';
 import { createLinkToken, finishLink, finishReconnect, reportLinkExit } from '@/app/actions';
 import type { ConnectionConfirm } from '@/lib/connection-actions';
-import { describeExit } from '@/lib/plaid-exit';
+import { describeExit, plainLinkError } from '@/lib/plaid-exit';
 import { ConfirmDialog } from './ConfirmDialog';
 import { buttonClass, iconButtonClass } from './ui';
 
@@ -51,7 +52,8 @@ function Launcher({
           linkSessionId: metadata?.link_session_id ?? null,
         });
       }
-      onDone(describeExit(error, metadata));
+      const exit = describeExit(error, metadata);
+      onDone(exit && plainLinkError(exit));
     },
   });
   useEffect(() => {
@@ -69,6 +71,7 @@ export function ConnectButton({
   confirm,
   icon,
   name,
+  showLabel = false,
 }: {
   kind: Kind;
   itemId?: number;
@@ -80,6 +83,8 @@ export function ConnectButton({
   icon?: keyof typeof ICONS;
   /** Bank name, for screen readers when the button is icon-only. */
   name?: string;
+  /** Show the label next to the icon on phones too (Reconnect, so it isn't an unexplained icon). */
+  showLabel?: boolean;
 }) {
   const router = useRouter();
   const [token, setToken] = useState<string | null>(null);
@@ -104,14 +109,14 @@ export function ConnectButton({
   const open = () =>
     start(async () => {
       setMessage(null);
-      const result = await createLinkToken(kind, itemId);
+      const result = await createLinkToken(kind, itemId).catch(offline);
       if (result.ok) {
         // Remembered for the return page, in case the bank's sign-in replaces this page.
         try {
           localStorage.setItem(LINK_STORAGE_KEY, JSON.stringify({ token: result.data, kind, itemId }));
         } catch {}
         setToken(result.data);
-      } else setMessage(result.error);
+      } else setMessage(plainLinkError(result.error));
     });
 
   return (
@@ -122,13 +127,13 @@ export function ConnectButton({
         disabled={busy}
         aria-label={icon ? (name ? `${text}: ${name}` : text) : undefined}
         title={icon ? text : undefined}
-        className={icon ? iconButtonClass[variant] : buttonClass[variant]}
+        className={!icon ? buttonClass[variant] : showLabel ? `${buttonClass[variant]} min-h-11` : iconButtonClass[variant]}
         onClick={() => (confirm ? setAsking(true) : open())}
       >
         {icon ? (
           <>
             {busy ? <Loader2 className="size-5 animate-spin" aria-hidden /> : <ButtonIcon className="size-5" aria-hidden />}
-            <span className="hidden sm:inline">{busy ? 'Opening Plaid…' : text}</span>
+            <span className={showLabel ? undefined : 'hidden sm:inline'}>{busy ? 'Opening Plaid…' : text}</span>
           </>
         ) : (
           <>

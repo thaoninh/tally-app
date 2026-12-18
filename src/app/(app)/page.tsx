@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowRight, Newspaper, Sparkles } from 'lucide-react';
+import { ArrowRight, Newspaper, Sparkles } from 'lucide-react';
 import { appName } from '@/lib/app-name';
 import { isSelfHosted } from '@/server/setup-key';
 import Link from 'next/link';
@@ -7,13 +7,16 @@ import { Suspense } from 'react';
 import { NetWorthChart } from '@/components/Charts';
 import { InvestmentWatch, InvestmentWatchSkeleton } from '@/components/InvestmentWatch';
 import { ConnectButton } from '@/components/ConnectButton';
+import { AttentionBanner } from '@/components/AttentionBanner';
 import { SyncButton } from '@/components/SyncButton';
 import { TransactionList } from '@/components/TransactionList';
 import { Card, Empty, Money, PageHeader } from '@/components/ui';
 import { getDb } from '@/db';
-import { AREA_COLORS, money, timeAgo, todayIso } from '@/lib/format';
+import { heroMoney, timeAgo, todayIso } from '@/lib/format';
 import { monthPeriod } from '@/lib/periods';
-import { summarize } from '@/lib/summary';
+import { monthLines, summarize } from '@/lib/summary';
+import { scheduledLines } from '@/lib/scheduled';
+import { ScheduledRows } from '@/components/ScheduledRows';
 import { netWorthOf } from '@/lib/net-worth';
 import { requireUser } from '@/server/auth';
 import {
@@ -24,6 +27,7 @@ import {
   listTransactions,
   netWorthByMonth,
   reviewCount,
+  scheduledTransactions,
 } from '@/server/data';
 import { plaidConfigured } from '@/server/plaid';
 import { getPlaid } from '@/server/plaid-instance';
@@ -35,6 +39,7 @@ import type { Db } from '@/db';
 import { chatMessages, latestChatId } from '@/server/agent';
 import { unreadNotifications } from '@/server/inbox';
 import type { ConnectionRow } from '@/server/data';
+import { actualBasis } from '@/lib/basis';
 
 const STALE_MS = 6 * 60 * 60 * 1000;
 
@@ -71,23 +76,24 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     const { chat } = await searchParams;
     return <AgentHome db={db} userId={user.id} name={user.name} fresh={chat === 'new'} />;
   }
-  const month = monthPeriod(todayIso().slice(0, 7));
-  const [accounts, connections, categories, recent, toReview, rows, history, features] = await Promise.all([
+  const today = todayIso();
+  const month = monthPeriod(today.slice(0, 7));
+  const [accounts, connections, categories, recent, toReview, rows, history, features, later] = await Promise.all([
     listAccounts(db),
     listConnections(db),
     listCategories(db),
     listTransactions(db, { limit: 6 }),
     reviewCount(db),
-    flows(db, month.from, month.to),
+    flows(db, month.from, month.to, today),
     netWorthByMonth(db, 12),
     myFeatures(),
+    scheduledTransactions(db, month.from, month.to, today),
   ]);
 
   refreshIfStale(db, connections);
 
   const { netWorthCents: netWorth, assetsCents: assets, debtsCents: debts } = netWorthOf(accounts);
   const s = summarize(rows);
-  const broken = connections.filter((c) => c.status !== 'ok');
   const lastSync = connections.reduce<Date | null>((latest, c) => (c.lastSyncedAt && (!latest || c.lastSyncedAt > latest) ? c.lastSyncedAt : latest), null);
   const first = user.name?.split(' ')[0];
 
@@ -122,12 +128,8 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     );
   }
 
-  const tiles = [
-    { label: 'Job income', cents: s.job, color: AREA_COLORS.job, href: `/cash-flow/detail?t=job&m=${month.key}` },
-    { label: 'Business investment, net', cents: s.rentalNet, color: AREA_COLORS.rental, href: `/cash-flow/detail?t=rental&m=${month.key}` },
-    { label: 'Card benefits', cents: s.benefits, color: AREA_COLORS.card_benefit, href: `/cash-flow/detail?t=benefits&m=${month.key}` },
-    { label: 'Business costs', cents: s.business, color: AREA_COLORS.business, href: `/cash-flow/detail?t=business&m=${month.key}` },
-  ];
+  // Every kind of money in and out, signed, so the lines add up to Left over (src/lib/summary.ts).
+  const lines = monthLines(s);
 
   return (
     <>
@@ -137,13 +139,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
         actions={<SyncButton />}
       />
 
-      {broken.length > 0 && (
-        <Link href="/accounts" className="mb-4 flex items-center gap-3 rounded-2xl bg-warn-soft p-4 text-sm text-warn">
-          <AlertTriangle className="size-5 shrink-0" aria-hidden />
-          <span className="flex-1">{broken.map((c) => c.institutionName).join(', ')} need{broken.length === 1 ? 's' : ''} attention.</span>
-          <ArrowRight className="size-4" aria-hidden />
-        </Link>
-      )}
+      <AttentionBanner connections={connections} />
 
       {toReview > 0 && (
         <Link href="/review" className="mb-4 flex items-center gap-3 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 p-4 text-white shadow-sm transition hover:opacity-95">
@@ -164,44 +160,47 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
           <span className="pointer-events-none absolute -right-16 -top-16 size-48 rounded-full bg-white/10" aria-hidden />
           <span className="pointer-events-none absolute -bottom-20 right-24 size-40 rounded-full hero-glow" aria-hidden />
           <p className="relative text-sm font-medium text-white/80">Net worth</p>
-          <p className="num relative mt-1 text-3xl font-bold tracking-tight sm:text-4xl" data-testid="net-worth">{money(netWorth)}</p>
+          <p className="num relative mt-1 text-3xl font-bold tracking-tight sm:text-4xl" data-testid="net-worth">{heroMoney(netWorth)}</p>
           <p className="relative mt-1 flex flex-wrap gap-2 text-sm">
-            <span className="rounded-full bg-white/15 px-2.5 py-0.5">{money(assets)} assets</span>
-            <span className="rounded-full bg-white/15 px-2.5 py-0.5">{money(-debts)} owed</span>
+            <span className="rounded-full bg-white/15 px-2.5 py-0.5">{heroMoney(assets)} assets</span>
+            <span className="rounded-full bg-white/15 px-2.5 py-0.5">{heroMoney(-debts)} owed</span>
           </p>
           <div className="relative mt-3">
             <NetWorthChart points={history} onColor />
           </div>
         </Link>
 
-        <Card className="lg:col-span-2" title={month.label} action={<Link href="/cash-flow" className="text-sm font-medium text-accent">Details</Link>}>
+        <Card className="lg:col-span-2" title={<>{month.label} <span className="text-xs font-normal text-muted">· {actualBasis(month, today)}</span></>} action={<Link href="/cash-flow" className="text-sm font-medium text-accent">Details</Link>}>
           <dl className="grid grid-cols-2 gap-3">
+            {/* Signed like the lines below and Cash flow (polish 2026-12-18 A3): in +$ green, out -$ plain;
+                red is kept for warnings (src/lib/format.ts amountTone). */}
             <div className="rounded-xl bg-gradient-to-br from-emerald-500/15 to-emerald-500/5 p-3">
               <dt className="text-xs font-medium text-emerald-700 dark:text-emerald-300">Money in</dt>
-              <dd className="num text-lg font-semibold">{money(s.income)}</dd>
+              <dd><Money cents={s.income} hero signed colored className="text-lg font-semibold" /></dd>
             </div>
-            <div className="rounded-xl bg-gradient-to-br from-rose-500/15 to-rose-500/5 p-3">
-              <dt className="text-xs font-medium text-rose-700 dark:text-rose-300">Money out</dt>
-              <dd className="num text-lg font-semibold">{money(s.spending)}</dd>
+            <div className="rounded-xl bg-surface-2 p-3">
+              <dt className="text-xs font-medium text-muted">Money out</dt>
+              <dd><Money cents={-s.spending} hero signed colored className="text-lg font-semibold" /></dd>
             </div>
           </dl>
-          <ul className="mt-3 space-y-2">
-            {tiles.map((t) => (
-              <li key={t.label}>
-                <Link href={t.href} className="-mx-2 flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-sm hover:bg-surface-2">
-                  <span className="flex items-center gap-2">
-                    <span className="size-2.5 rounded-full" style={{ background: t.color }} aria-hidden />
-                    {t.label}
+          <ul className="mt-3 space-y-0.5" data-testid="month-lines">
+            {lines.map((t) => (
+              <li key={t.tile}>
+                <Link href={`/cash-flow/detail?t=${t.tile}&m=${month.key}`} className="-mx-2 flex min-h-11 items-center sm:min-h-9 justify-between gap-2 rounded-lg px-2 py-1 text-sm hover:bg-surface-2">
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span className="size-2.5 shrink-0 rounded-full" style={{ background: t.color }} aria-hidden />
+                    <span className="min-w-0 break-words">{t.label}</span>
                   </span>
-                  <Money cents={t.cents} className="font-medium" />
+                  <Money cents={t.cents} signed colored className="shrink-0 whitespace-nowrap font-medium" />
                 </Link>
               </li>
             ))}
             <li className="flex items-center justify-between gap-2 border-t border-line pt-2 text-sm font-semibold">
               <span>Left over</span>
-              <Money cents={s.net} className={s.net < 0 ? 'text-neg' : 'text-pos'} />
+              <Money cents={s.net} signed colored warn />
             </li>
           </ul>
+          <ScheduledRows lines={scheduledLines(later)} className="mt-2 border-t border-line pt-2" />
         </Card>
       </div>
 

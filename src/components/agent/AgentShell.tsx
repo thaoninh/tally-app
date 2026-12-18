@@ -33,15 +33,23 @@ export function AgentShell({ children, unread, features, appName = 'Tally' }: { 
       <main className="mx-auto w-full max-w-5xl px-4 pb-28 pt-5 sm:px-6 md:pt-8">
         <FeaturesProvider enabled={features}>{children}</FeaturesProvider>
       </main>
-      <Link
-        href="/"
-        className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-30 flex min-h-11 -translate-x-1/2 items-center gap-2 rounded-full bg-accent py-2 pl-2 pr-4 text-sm font-semibold text-accent-ink shadow-lg transition hover:opacity-90"
-      >
-        <span className="grid size-7 place-items-center rounded-full bg-accent-ink/20">
-          <ArrowLeft className="size-4" aria-hidden />
-        </span>
-        Back to {appName}
-      </Link>
+      {/*
+        A bar along the bottom like the usual tab bar, not a pill floating over the page (QA 2026-12-17:
+        floating buttons covered amounts and links); main's bottom padding keeps the page's end clear of it.
+      */}
+      <nav aria-label={`Back to ${appName}`} className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-line bg-surface/95 backdrop-blur">
+        <div className="mx-auto flex max-w-5xl justify-center px-4 py-2">
+          <Link
+            href="/"
+            className="flex min-h-11 items-center gap-2 rounded-full bg-accent py-2 pl-2 pr-4 text-sm font-semibold text-accent-ink transition hover:opacity-90"
+          >
+            <span className="grid size-7 place-items-center rounded-full bg-accent-ink/20">
+              <ArrowLeft className="size-4" aria-hidden />
+            </span>
+            Back to {appName}
+          </Link>
+        </div>
+      </nav>
     </div>
   );
 }

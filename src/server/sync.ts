@@ -13,6 +13,7 @@ import {
   type AccountType,
 } from '@/db/schema';
 import { todayIso } from '@/lib/format';
+import { costToSave } from '@/lib/holding-override';
 import { betterSecurityName } from '@/lib/securities';
 import { accountTypeOf, guessCategory, matchFlags, owes, type FlagRule } from './categorize';
 import { decrypt, encrypt } from './crypto';
@@ -379,6 +380,19 @@ async function syncInvestments(db: Db, plaid: PlaidPort, item: typeof plaidItems
         updatedAt: options.now ?? new Date(),
       });
     }
+    // A position the brokerage sent with no cost basis keeps the last known cost while its share
+    // count is unchanged (costToSave), so the gain doesn't flip between refreshes.
+    const saved = await db
+      .select({ securityId: holdings.securityId, quantity: holdings.quantity, costBasisCents: holdings.costBasisCents })
+      .from(holdings)
+      .where(eq(holdings.accountId, account.id));
+    const before = new Map(saved.map((r) => [r.securityId, r]));
+    const kept: number[] = [];
+    for (const position of positions.values()) {
+      const cost = costToSave(before.get(position.securityId), { quantity: position.quantity, costBasisCents: position.costBasisCents ?? null });
+      position.costBasisCents = cost.costBasisCents;
+      if (cost.kept) kept.push(position.securityId);
+    }
     const keep = [...positions.keys()];
     await db.transaction(async (tx) => {
       await tx
@@ -399,6 +413,15 @@ async function syncInvestments(db: Db, plaid: PlaidPort, item: typeof plaidItems
       }
       await dropStaleOverrides(tx, account.id);
     });
+    if (kept.length) {
+      // Said so in Recent problems: the cost shown is the one the brokerage sent last time.
+      await recordEvent(
+        db,
+        'holdings',
+        `${item.institutionName} sent no cost basis for ${kept.length} holding${kept.length === 1 ? '' : 's'} in ${data.accounts.find((a) => a.account_id === plaidAccountId)?.name ?? 'an account'} with the same shares as before; kept the last cost it sent`,
+        { accountId: account.id, securityIds: kept },
+      ).catch(() => undefined);
+    }
     count += positions.size;
   }
   return { added: 0, updated: 0, removed: 0, holdings: count };

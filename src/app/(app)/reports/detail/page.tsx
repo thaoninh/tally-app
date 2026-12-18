@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { Card, Empty, Money, PageHeader } from '@/components/ui';
 import { getDb } from '@/db';
-import { longDate, money, shortDate, todayIso } from '@/lib/format';
+import { AREA_LABELS, longDate, shortDate, todayIso } from '@/lib/format';
 import { parseReportKind, parseReportQuery, reportDetail, reportKindQuery, reportQueryString, type ReportTxn } from '@/lib/report';
 import { requireUser } from '@/server/auth';
 import { loadReport } from '@/server/report-view';
@@ -27,7 +27,13 @@ export default async function ReportDetailPage({ searchParams }: { searchParams:
   const { filtered, look } = await loadReport(await getDb(), query);
   // The same rows the Cash flow tiles add up, so the total here equals the tile.
   const d = reportDetail(filtered, kind);
-  const label = kind === 'income' ? 'income' : 'expenses';
+  const label = kind === 'income' ? 'income' : 'spending';
+  // Opened from a pie slice (sliceHref) or a filtered view: say what it's narrowed to.
+  const narrowed = [
+    ...query.categories.map((id) => look.category(id)).filter((c) => c !== undefined).map((c) => `${c.emoji} ${c.name}`),
+    ...query.areas.map((a) => AREA_LABELS[a]),
+    ...query.accounts.map((id) => (id === 0 ? 'Income tab (estimated)' : look.account(id))).filter((a) => a !== undefined),
+  ];
   const csvHref = `/api/reports/csv${reportKindQuery(query, kind)}`;
 
   const row = (r: ReportTxn, i: number, linked: boolean) => {
@@ -67,7 +73,7 @@ export default async function ReportDetailPage({ searchParams }: { searchParams:
     <>
       <PageHeader
         title={`Total ${label}`}
-        subtitle={`${longDate(query.from)} – ${longDate(query.to)}`}
+        subtitle={[...narrowed, `${longDate(query.from)} – ${longDate(query.to)}`].join(' · ')}
         actions={
           <Link href={`/reports${reportQueryString(query)}`} className="text-sm font-medium text-accent">
             Back to Reports
@@ -77,7 +83,8 @@ export default async function ReportDetailPage({ searchParams }: { searchParams:
 
       <div className="mb-4 grid grid-cols-2 gap-3">
         <div className="card p-4 text-center">
-          <p className={`num text-xl font-semibold sm:text-2xl ${kind === 'income' ? 'text-pos' : 'text-neg'}`}>{money(d.total)}</p>
+          {/* The Summary's rule (amountTone): + and green for money in, plain for money out. */}
+          <Money cents={d.total} signed={kind === 'income'} colored={kind === 'income'} className="block text-xl font-semibold sm:text-2xl" />
           <p className="mt-1 text-sm text-muted">Total {label}</p>
         </div>
         <div className="card p-4 text-center">

@@ -337,6 +337,27 @@
       "when": 1796411729362,
       "tag": "0047_subscriptions_recurring",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1797505103330,
+      "tag": "0048_upcoming_expected_paid",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1797530732305,
+      "tag": "0049_income_enabled_changed",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1797534926210,
+      "tag": "0050_dismiss_and_delete",
+      "breakpoints": true
     }
   ]
 }

@@ -55,4 +55,31 @@ describe('TransactionSheet', () => {
     const del = html.match(/<button[^>]*class="([^"]*)"[^>]*>Delete<\/button>/)?.[1];
     expect(del).toContain('bg-neg/10');
   });
+
+  it('says changes save automatically and applies to this transaction only by default (QA 2026-12-17 #17)', () => {
+    const html = renderToStaticMarkup(createElement(TransactionSheet, { transaction, categories: [], onClose() {} }));
+    expect(html).toContain('Changes save automatically.');
+    const radios = [...html.matchAll(/<button[^>]*role="radio"[^>]*aria-checked="(true|false)"[^>]*>(.*?)<\/button>/g)].map((m) => [m[1], m[2]]);
+    expect(radios).toHaveLength(2);
+    expect(radios[0]![0]).toBe('true');
+    expect(radios[0]![1]).toContain('This transaction');
+    expect(radios[1]![0]).toBe('false');
+    expect(radios[1]![1]).toContain('All from “IronHorse Power Services”');
+    expect(radios[1]![1]).toContain('creates a rule');
+    // No "always use this" box ticked ahead of the category chips, and no second "apply to all" box.
+    expect(html).not.toContain('Always use this');
+    expect(html).not.toContain('Apply to all');
+    expect(html).not.toMatch(/type="checkbox"[^>]*checked=""[^>]*class="size-4/);
+  });
+});
+
+describe('TransactionSheet status line (polish 2026-12-18)', () => {
+  it('keeps one fixed height, so a "Saved" note never cuts off the categories above it', () => {
+    const html = renderToStaticMarkup(createElement(TransactionSheet, { transaction, categories: [], onClose() {} }));
+    const status = html.match(/<p class="([^"]*)"[^>]*data-testid="sheet-status"/);
+    expect(status).not.toBeNull();
+    const classes = status![1]!.split(' ');
+    expect(classes).toEqual(expect.arrayContaining(['h-12', 'shrink-0', 'line-clamp-2']));
+    expect(classes.some((c) => c.startsWith('min-h-'))).toBe(false);
+  });
 });

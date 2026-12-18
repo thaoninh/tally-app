@@ -1,11 +1,13 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { Plus, Trash2 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import { resetCardBenefits, saveCardBenefits } from '@/app/actions';
 import { buttonClass } from '@/components/ui';
 import { keyFrom, type CardProductData } from '@/lib/card-product-data';
+import { useConfirm } from './Feedback';
 
 type Benefit = CardProductData['benefits'][number];
 type Earn = CardProductData['earn'][number];
@@ -37,6 +39,7 @@ export function CardProductEditor({ initial, canReset, resetLabel }: { initial: 
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [pending, start] = useTransition();
+  const confirm = useConfirm();
 
   const set = (patch: Partial<CardProductData>) => {
     setSaved(false);
@@ -59,7 +62,7 @@ export function CardProductEditor({ initial, canReset, resetLabel }: { initial: 
         used.add(key);
         return { ...b, key };
       });
-      const result = await saveCardBenefits({ ...card, benefits, changes: card.changes?.length ? card.changes : undefined });
+      const result = await saveCardBenefits({ ...card, benefits, changes: card.changes?.length ? card.changes : undefined }).catch(offline);
       if (!result.ok) setError(result.error);
       else {
         setCard((c) => ({ ...c, benefits }));
@@ -67,12 +70,20 @@ export function CardProductEditor({ initial, canReset, resetLabel }: { initial: 
         router.refresh();
       }
     });
-  const reset = () =>
+  const reset = async () => {
+    const ok = await confirm({
+      title: `${resetLabel}?`,
+      body: `Your own changes to ${card.name} are thrown away and its benefits come from that list again.`,
+      confirmLabel: resetLabel,
+      danger: true,
+    });
+    if (!ok) return;
     start(async () => {
-      const result = await resetCardBenefits(card.key);
+      const result = await resetCardBenefits(card.key).catch(offline);
       if (!result.ok) setError(result.error);
       else router.push('/accounts/cards');
     });
+  };
 
   return (
     <div className="space-y-4 text-sm" data-testid="card-editor">

@@ -1,5 +1,6 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { Loader2, Search } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState, useTransition } from 'react';
@@ -51,7 +52,7 @@ export function CardLookup({
   }
   const go = () =>
     start(async () => {
-      const result = await lookUpCard({ key: cardKey ?? null, accountId: accountId ?? null, name: cardKey ? null : name });
+      const result = await lookUpCard({ key: cardKey ?? null, accountId: accountId ?? null, name: cardKey ? null : name }).catch(offline);
       setState(result.ok ? result.data.state : { status: 'failed', error: result.error });
     });
   return (
@@ -87,7 +88,7 @@ export function CardUpdateDecision({ id, isNew }: { id: number; isNew: boolean }
   const decide = (apply: boolean) =>
     start(async () => {
       setError(null);
-      const result = await decideCardUpdate(id, apply);
+      const result = await decideCardUpdate(id, apply).catch(offline);
       if (!result.ok) setError(result.error);
       else router.push('/accounts/cards');
     });

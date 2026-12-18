@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Area } from '@/db/schema';
 import { sankeyData, type Lookup, type ReportTxn } from './report';
-import { layoutSankey, pct, textWidth, type Box, type SankeyLayout } from './sankey-layout';
+import { fitAmount, layoutSankey, pct, sankeyNodeText, sankeyOutline, textWidth, wrapName, type Box, type SankeyLayout } from './sankey-layout';
 
 // Bug #4: labels on the Reports Sankey ran into each other — middle-column labels faced "Total income"
 // across the same gap, and thin neighbouring bars in the right column stacked their labels.
@@ -75,13 +75,15 @@ function problems(layout: SankeyLayout) {
   const bars = nodes.map((n) => ({ x: n.x, y: n.y, w: n.w, h: Math.max(n.h, 1) }));
   for (const [i, a] of nodes.entries()) {
     const box = a.label;
-    if (box.x < 0 || box.y < 0 || box.x + box.w > layout.width + 0.5 || box.y + box.h > layout.height + 0.5) found.push(`"${a.name}" runs off the chart`);
-    for (const b of nodes.slice(i + 1)) if (overlaps(box, b.label)) found.push(`"${a.name}" overlaps "${b.name}"`);
-    for (const [j, bar] of bars.entries()) if (overlaps(box, bar)) found.push(`"${a.name}" crosses the bar of "${nodes[j]!.name}"`);
+    if (box.x < 0 || box.y < 0 || box.x + box.w > layout.width + 0.5 || box.y + box.h > layout.height + 0.5) found.push(`"${a.fullName}" runs off the chart`);
+    for (const b of nodes.slice(i + 1)) if (overlaps(box, b.label)) found.push(`"${a.fullName}" overlaps "${b.fullName}"`);
+    for (const [j, bar] of bars.entries()) if (overlaps(box, bar)) found.push(`"${a.fullName}" crosses the bar of "${nodes[j]!.fullName}"`);
     // The box must really hold the text drawn in it.
-    expect(box.w + 0.01).toBeGreaterThanOrEqual(Math.max(textWidth(a.name, layout.font), textWidth(a.amount, layout.font, true)));
-    expect(a.line1Y - layout.font).toBeGreaterThanOrEqual(box.y - 0.01);
-    expect(a.line2Y + layout.font * 0.3).toBeLessThanOrEqual(box.y + box.h + 0.01);
+    expect(box.w + 0.01).toBeGreaterThanOrEqual(Math.max(...a.nameLines.map((l) => textWidth(l, layout.font)), textWidth(a.amount, layout.font, true)));
+    expect(a.nameYs[0]! - layout.font).toBeGreaterThanOrEqual(box.y - 0.01);
+    expect(a.amountY + layout.font * 0.3).toBeLessThanOrEqual(box.y + box.h + 0.01);
+    // An amount is never cut short (QA 2026-12-18: "$9,7…").
+    if (a.amount.includes('…')) found.push(`"${a.fullName}" has its amount cut: ${a.amount}`);
   }
   return found;
 }
@@ -128,13 +130,75 @@ describe('Sankey layout', () => {
     for (const [src, w] of out) expect(w).toBeLessThanOrEqual(layout.nodes[src]!.h + 0.01);
   });
 
-  it('shortens names too long for their gap and keeps the amount', () => {
+  it('wraps names too long for their gap onto more lines and keeps the amount', () => {
     const data = sankeyData(crowded, look, false);
-    const narrow = layoutSankey(data, 343).nodes.find((n) => n.name.startsWith('🔧'))!;
-    expect(narrow.name.endsWith('…')).toBe(true);
+    const narrow = layoutSankey(data, 343).nodes.find((n) => n.fullName.startsWith('🔧'))!;
+    expect(narrow.nameLines.length).toBeGreaterThan(1);
+    // Nothing is cut: the lines put back together are the whole name.
+    expect(narrow.nameLines.join(' ')).toBe('🔧 Property repairs and maintenance');
+    expect(narrow.fullName).toBe('🔧 Property repairs and maintenance');
+    for (let k = 1; k < narrow.nameYs.length; k++) expect(narrow.nameYs[k]).toBeGreaterThan(narrow.nameYs[k - 1]!);
+    expect(narrow.amountY).toBeGreaterThan(narrow.nameYs.at(-1)!);
     expect(narrow.amount).toMatch(/^\$/);
-    const wide = layoutSankey(data, 1200).nodes.find((n) => n.name.startsWith('🔧'))!;
-    expect(wide.name).toBe('🔧 Property repairs and maintenance');
+    const wide = layoutSankey(data, 1200).nodes.find((n) => n.fullName.startsWith('🔧'))!;
+    expect(wide.nameLines).toEqual(['🔧 Property repairs and maintenance']);
     expect(wide.amount).toBe(`$600.00 (${pct(60_000, data.basis)})`);
+  });
+
+  it('keeps long names and amounts whole on a 390px phone (QA 2026-12-18: "Mortgage &…", "$9,7…")', () => {
+    const rows = [
+      txn({ kind: 'income', area: 'job', categoryId: 1, cents: 220_000 }),
+      spend(10, 528_264, 'personal', true),
+      spend(10, 178_180),
+      spend(11, 975_412),
+      spend(16, 9_000),
+    ];
+    for (const width of [358, 343]) {
+      const layout = layoutSankey(sankeyData(rows, look, true), width);
+      expect(problems(layout)).toEqual([]);
+      for (const n of layout.nodes) {
+        expect(n.nameLines.join(' ')).toBe(n.fullName);
+        expect(n.amount).not.toContain('…');
+      }
+      const mortgage = layout.nodes.find((n) => n.fullName.includes('Mortgage & rent (fixed part)'))!;
+      expect(mortgage.nameLines.length).toBeGreaterThan(1);
+    }
+  });
+
+  it('never cuts an amount: it drops the share, then abbreviates', () => {
+    expect(fitAmount(975_412, '44.3%', 10, 200)).toBe('$9,754.12 (44.3%)');
+    expect(fitAmount(975_412, '44.3%', 10, 60)).toBe('$9,754.12');
+    expect(fitAmount(975_412, '44.3%', 10, 40)).toBe('$9.8K');
+    expect(fitAmount(975_412, '44.3%', 10, 5)).toBe('$9.8K');
+    expect(wrapName('🏠 Mortgage & rent (fixed part)', 10, 80)).toEqual(['🏠 Mortgage &', 'rent (fixed', 'part)']);
+  });
+});
+
+describe('sankeyOutline', () => {
+  it('lists every bar once, with the same name, amount and share as the chart', () => {
+    const data = sankeyData(crowded, look, true);
+    const outline = sankeyOutline(data)!;
+    const rows = [...outline.into, outline.middle, ...outline.out.flatMap((g) => [g, ...g.children])];
+    // Every node, exactly once.
+    expect(rows.map((r) => r.index).sort((a, b) => a - b)).toEqual(data.nodes.map((_, i) => i));
+    for (const r of rows) {
+      const n = data.nodes[r.index]!;
+      expect(r.cents).toBe(n.cents);
+      // The tap readout says the same name, amount and share.
+      expect(sankeyNodeText(data, r.index)).toBe(`${r.name}: ${r.amount} (${r.share} of ${data.basisLabel.toLowerCase()})`);
+    }
+    // In adds up to the middle bar, and so does out; each group's categories add up to the group.
+    const sum = (xs: { cents: number }[]) => xs.reduce((s, x) => s + x.cents, 0);
+    expect(sum(outline.into)).toBe(outline.middle.cents);
+    expect(sum(outline.out)).toBe(outline.middle.cents);
+    for (const g of outline.out) if (g.children.length) expect(sum(g.children)).toBe(g.cents);
+    expect(outline.middle.name).toBe(data.basisLabel);
+    // Full names, never cut.
+    expect(rows.some((r) => r.name.includes('Property repairs and maintenance'))).toBe(true);
+    expect(rows.every((r) => !r.name.includes('…'))).toBe(true);
+  });
+
+  it('is empty without a middle bar', () => {
+    expect(sankeyOutline({ ...sankeyData(crowded, look, false), nodes: [], links: [] })).toBeNull();
   });
 });

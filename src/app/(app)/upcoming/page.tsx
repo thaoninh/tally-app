@@ -1,8 +1,10 @@
 import Link from 'next/link';
-import { StoppedList, UpcomingList } from '@/components/UpcomingList';
+import { AddExpectedButton, StoppedList, UpcomingList } from '@/components/UpcomingList';
 import { Card, Money, PageHeader } from '@/components/ui';
 import { getDb } from '@/db';
 import { requireUser } from '@/server/auth';
+import { todayIso } from '@/lib/format';
+import { upcomingTotals } from '@/lib/upcoming';
 import { listStoppedPredictions, upcomingPredictions } from '@/server/predictions';
 
 export const metadata = { title: 'Upcoming' };
@@ -14,15 +16,17 @@ export default async function UpcomingPage({ searchParams }: { searchParams: Pro
   const asked = Number((await searchParams).days);
   const days = RANGES.find((r) => r === asked) ?? 7;
   const db = await getDb();
-  const [predictions, stopped] = await Promise.all([upcomingPredictions(db, days), listStoppedPredictions(db)]);
-  const out = predictions.filter((p) => p.amountCents < 0).reduce((s, p) => s + p.amountCents, 0);
-  const inn = predictions.filter((p) => p.amountCents > 0).reduce((s, p) => s + p.amountCents, 0);
+  const today = todayIso();
+  const [predictions, stopped] = await Promise.all([upcomingPredictions(db, days, today), listStoppedPredictions(db)]);
+  const { outCents: out, inCents: inn } = upcomingTotals(predictions);
   return (
     <div className="mx-auto max-w-2xl space-y-4">
       <PageHeader
         title="Upcoming"
-        subtitle="Transactions Tally expects, from the patterns in your history and your mortgage schedules."
+        subtitle="Transactions Tally expects, from the patterns in your history and your mortgage schedules, plus bills you add. Tap ✓ once one is paid."
         actions={
+          <div className="flex flex-wrap items-center gap-2">
+          <AddExpectedButton today={today} />
           <div className="flex rounded-xl border border-line p-0.5 text-sm">
             {RANGES.map((r) => (
               <Link
@@ -35,6 +39,7 @@ export default async function UpcomingPage({ searchParams }: { searchParams: Pro
               </Link>
             ))}
           </div>
+          </div>
         }
       />
       <Card
@@ -42,7 +47,7 @@ export default async function UpcomingPage({ searchParams }: { searchParams: Pro
         action={
           <span className="text-sm text-muted">
             <span className="whitespace-nowrap text-neg">
-              <Money cents={Math.abs(out)} /> out
+              <Money cents={out} /> out
             </span>
             {inn > 0 && (
               <>

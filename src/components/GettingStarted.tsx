@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import { buttonClass } from '@/components/ui';
+import { useAction } from '@/components/Feedback';
 import { markSetupStep, saveGeminiKey, saveGoogleSignIn, savePlaidKeysAction } from '@/app/setup-actions';
 import { isExternal, type Checklist, type StepKey, type StepLink, type StepStatus } from '@/lib/getting-started';
 
@@ -124,6 +125,7 @@ function KeyForm({
 function DoneButton({ step, status }: { step: StepKey; status: StepStatus }) {
   const router = useRouter();
   const [pending, start] = useTransition();
+  const act = useAction();
   const done = status === 'done';
   return (
     <button
@@ -132,8 +134,8 @@ function DoneButton({ step, status }: { step: StepKey; status: StepStatus }) {
       disabled={pending}
       onClick={() =>
         start(async () => {
-          await markSetupStep(step, !done);
-          router.refresh();
+          const result = await act(() => markSetupStep(step, !done));
+          if (result.ok) router.refresh();
         })
       }
     >

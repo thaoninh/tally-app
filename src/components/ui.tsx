@@ -1,11 +1,21 @@
 import type { ReactNode } from 'react';
-import { money } from '@/lib/format';
+import { amountTone, heroMoney, money } from '@/lib/format';
 
+export { ScrollRow } from './ScrollRow';
+
+/**
+ * An amount, in the app's one color convention (`amountTone` in src/lib/format.ts): with `colored`,
+ * money in is green and money out stays the normal text color with its minus sign; red is only for a
+ * warning (`warn`: overspent, over budget). `hero` is for a page's big summary numbers: whole dollars
+ * from $10,000 up (`heroMoney`). Lists keep cents.
+ */
 export function Money({
   cents,
   className = '',
   signed = false,
   colored = false,
+  warn = false,
+  hero = false,
 }: {
   cents: number;
   className?: string;
@@ -13,9 +23,14 @@ export function Money({
   signed?: boolean;
   /** Green for money in. */
   colored?: boolean;
+  /** Red when negative: the number is a warning (left over below zero, over budget). */
+  warn?: boolean;
+  /** A big summary number: no cents from $10,000 up. */
+  hero?: boolean;
 }) {
-  const text = signed && cents > 0 ? `+${money(cents)}` : money(cents);
-  const color = colored && cents > 0 ? 'text-pos' : '';
+  const base = hero ? heroMoney(cents) : money(cents);
+  const text = signed && cents > 0 ? `+${base}` : base;
+  const color = colored ? amountTone(cents, { warn }) : warn && cents < 0 ? 'text-neg' : '';
   return <span className={`num ${color} ${className}`}>{text}</span>;
 }
 
@@ -63,8 +78,24 @@ export function Card({
   );
 }
 
-export function Empty({ children }: { children: ReactNode }) {
-  return <p className="py-6 text-center text-sm text-muted">{children}</p>;
+/**
+ * Nothing to show yet. Say why and what to do next: `title` for a short heading, `children` for the
+ * guidance, `action` for a button or link that fixes it.
+ */
+export function Empty({ children, title, action }: { children: ReactNode; title?: ReactNode; action?: ReactNode }) {
+  if (!title && !action) return <p className="py-6 text-center text-sm text-muted">{children}</p>;
+  return (
+    <div className="flex flex-col items-center gap-1 py-6 text-center">
+      {title && <p className="text-sm font-semibold">{title}</p>}
+      <p className="max-w-sm text-sm text-muted">{children}</p>
+      {action && <div className="mt-2">{action}</div>}
+    </div>
+  );
+}
+
+/** A grey placeholder block shown while something loads (pulses, still under reduced motion). */
+export function Skeleton({ className = '' }: { className?: string }) {
+  return <span aria-hidden className={`block animate-pulse rounded-lg bg-surface-2 motion-reduce:animate-none ${className}`} />;
 }
 
 export const buttonClass = {

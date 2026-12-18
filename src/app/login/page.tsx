@@ -19,12 +19,11 @@ export default async function LoginPage() {
           <span className="grid size-9 place-items-center rounded-xl bg-accent font-extrabold text-accent-ink">{(name.match(/[\p{L}\p{N}]/u)?.[0] ?? 'T').toUpperCase()}</span>
           <span className="truncate text-xl font-bold tracking-tight">{name}</span>
         </div>
-        <h1 className="text-lg font-semibold">Sign in</h1>
-        <p className="mb-6 mt-1 text-sm text-muted">Only people on your household list can open this app.</p>
         <LoginForm
           google={googleLoginEnabled()}
           password={passwordLoginEnabled()}
           demoHint={process.env.NODE_ENV !== 'production'}
+          appName={name}
         />
       </div>
     </main>

@@ -1,7 +1,8 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { Bell, BellOff } from 'lucide-react';
-import { useEffect, useState, useTransition } from 'react';
+import { useEffect, useRef, useState, useTransition } from 'react';
 import {
   disableNotifications,
   enableNotifications,
@@ -10,6 +11,7 @@ import {
   sendWeekAheadNow,
 } from '@/app/actions';
 import { deviceLabel } from '@/lib/auth-client';
+import { useToast } from './Feedback';
 import { buttonClass } from './ui';
 
 type Prefs = { largeChargeCents: number | null; review: boolean; connections: boolean; newTransactions: boolean; weekAhead: boolean };
@@ -38,6 +40,8 @@ export function NotificationSettings({ publicKey, prefs }: { publicKey: string |
   const [connections, setConnections] = useState(prefs.connections);
   const [newTransactions, setNewTransactions] = useState(prefs.newTransactions);
   const [weekAhead, setWeekAhead] = useState(prefs.weekAhead);
+  const toast = useToast();
+  const savedLarge = useRef(prefs.largeChargeCents === null ? '' : `${prefs.largeChargeCents / 100}`);
 
   useEffect(() => {
     (async () => {
@@ -69,10 +73,10 @@ export function NotificationSettings({ publicKey, prefs }: { publicKey: string |
           userVisibleOnly: true,
           applicationServerKey: urlBase64ToUint8Array(publicKey),
         }));
-      const result = await enableNotifications(subscription.toJSON(), deviceLabel());
+      const result = await enableNotifications(subscription.toJSON(), deviceLabel()).catch(offline);
       if (!result.ok) return setNote({ text: result.error, error: true });
       setState('on');
-      const test = await sendTestNotification();
+      const test = await sendTestNotification().catch(offline);
       setNote({ text: test.ok ? 'On. A test notification is on its way.' : test.error, error: !test.ok });
     });
 
@@ -81,26 +85,44 @@ export function NotificationSettings({ publicKey, prefs }: { publicKey: string |
       const registration = await navigator.serviceWorker.getRegistration();
       const subscription = await registration?.pushManager.getSubscription();
       if (subscription) {
-        await disableNotifications(subscription.endpoint);
+        const result = await disableNotifications(subscription.endpoint).catch(offline);
+        if (!result.ok) return setNote({ text: result.error, error: true });
         await subscription.unsubscribe();
       }
       setState('off');
       setNote({ text: 'Off on this device.', error: false });
     });
 
-  const savePrefs = () =>
+  // Each choice saves as soon as it changes (the amount when you leave its box), like every other
+  // Settings switch, and says "Saved".
+  type Choices = { largeOn: boolean; large: string; review: boolean; connections: boolean; newTransactions: boolean; weekAhead: boolean };
+  const current: Choices = { largeOn, large, review, connections, newTransactions, weekAhead };
+  const savePrefs = (change: Partial<Choices> = {}) => {
+    const next = { ...current, ...change };
+    const dollars = Number(next.large.replace(/[$,\s]/g, ''));
+    if (next.largeOn && !(dollars >= 1)) {
+      setNote({ text: 'Enter an amount of at least $1 for large charges.', error: true });
+      return;
+    }
+    setNote(null);
     start(async () => {
-      const dollars = Number(large.replace(/[$,\s]/g, ''));
-      if (largeOn && !(dollars >= 1)) return setNote({ text: 'Enter an amount of at least $1.', error: true });
       const result = await saveAlertPreferences({
-        largeChargeDollars: largeOn ? dollars : null,
-        review,
-        connections,
-        newTransactions,
-        weekAhead,
-      });
-      setNote(result.ok ? { text: 'Saved.', error: false } : { text: result.error, error: true });
+        largeChargeDollars: next.largeOn ? dollars : null,
+        review: next.review,
+        connections: next.connections,
+        newTransactions: next.newTransactions,
+        weekAhead: next.weekAhead,
+      }).catch(offline);
+      if (result.ok) {
+        savedLarge.current = next.largeOn ? next.large : '';
+        toast.success('Saved');
+      }
+      else {
+        setNote({ text: result.error, error: true });
+        toast.error(result.error);
+      }
     });
+  };
 
   return (
     <div className="space-y-4">
@@ -111,7 +133,7 @@ export function NotificationSettings({ publicKey, prefs }: { publicKey: string |
               <Bell className="size-4" aria-hidden /> On for this device
             </span>
             <button type="button" className={buttonClass.ghost} disabled={pending} onClick={() => start(async () => {
-              const r = await sendTestNotification();
+              const r = await sendTestNotification().catch(offline);
               setNote(r.ok ? { text: 'Test sent.', error: false } : { text: r.error, error: true });
             })}>
               Send a test
@@ -144,16 +166,27 @@ export function NotificationSettings({ publicKey, prefs }: { publicKey: string |
 
       <fieldset className="space-y-3 rounded-xl bg-surface-2 p-4">
         <legend className="sr-only">What to notify you about</legend>
+        <p className="text-xs text-muted">Each choice saves as soon as you change it.</p>
         <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={newTransactions} onChange={(e) => setNewTransactions(e.target.checked)} className="size-4 accent-[var(--accent)]" />
+          <input type="checkbox" checked={newTransactions} onChange={(e) => {
+              setNewTransactions(e.target.checked);
+              savePrefs({ newTransactions: e.target.checked });
+            }} className="size-4 accent-[var(--accent)]" />
           Every new transaction Tally finds
         </label>
         <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={weekAhead} onChange={(e) => setWeekAhead(e.target.checked)} className="size-4 accent-[var(--accent)]" />
+          <input type="checkbox" checked={weekAhead} onChange={(e) => {
+              setWeekAhead(e.target.checked);
+              savePrefs({ weekAhead: e.target.checked });
+            }} className="size-4 accent-[var(--accent)]" />
           Sunday morning: transactions expected this week
         </label>
         <label className="flex flex-wrap items-center gap-2 text-sm">
-          <input type="checkbox" checked={largeOn} onChange={(e) => setLargeOn(e.target.checked)} className="size-4 accent-[var(--accent)]" />
+          <input type="checkbox" checked={largeOn} onChange={(e) => {
+              setLargeOn(e.target.checked);
+              // Turning it on with no amount yet waits for the amount.
+              if (!e.target.checked || large.trim()) savePrefs({ largeOn: e.target.checked });
+            }} className="size-4 accent-[var(--accent)]" />
           A charge of
           <span className="relative">
             <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-muted">$</span>
@@ -162,6 +195,8 @@ export function NotificationSettings({ publicKey, prefs }: { publicKey: string |
               value={large}
               disabled={!largeOn}
               onChange={(e) => setLarge(e.target.value)}
+              onBlur={() => largeOn && large !== savedLarge.current && savePrefs()}
+              onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
               aria-label="Large charge amount in dollars"
               className="w-24 rounded-lg border border-line bg-surface py-1 pl-5 pr-2 text-base disabled:opacity-50 sm:text-sm"
             />
@@ -169,24 +204,27 @@ export function NotificationSettings({ publicKey, prefs }: { publicKey: string |
           or more
         </label>
         <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={review} onChange={(e) => setReview(e.target.checked)} className="size-4 accent-[var(--accent)]" />
+          <input type="checkbox" checked={review} onChange={(e) => {
+              setReview(e.target.checked);
+              savePrefs({ review: e.target.checked });
+            }} className="size-4 accent-[var(--accent)]" />
           New transactions that need a category
         </label>
         <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={connections} onChange={(e) => setConnections(e.target.checked)} className="size-4 accent-[var(--accent)]" />
+          <input type="checkbox" checked={connections} onChange={(e) => {
+              setConnections(e.target.checked);
+              savePrefs({ connections: e.target.checked });
+            }} className="size-4 accent-[var(--accent)]" />
           A bank that needs you to sign in again
         </label>
         <div className="flex flex-wrap gap-2">
-          <button type="button" className={buttonClass.secondary} disabled={pending} onClick={savePrefs}>
-            Save choices
-          </button>
           <button
             type="button"
             className={buttonClass.ghost}
             disabled={pending}
             onClick={() =>
               start(async () => {
-                const r = await sendWeekAheadNow();
+                const r = await sendWeekAheadNow().catch(offline);
                 setNote(r.ok ? { text: 'Sent. It is also in Notifications.', error: false } : { text: r.error, error: true });
               })
             }

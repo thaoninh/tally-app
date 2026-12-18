@@ -6,23 +6,22 @@ import { CostBasisForm } from '@/components/CostBasisForm';
 import { SyncButton } from '@/components/SyncButton';
 import { Card, Empty, Money, PageHeader } from '@/components/ui';
 import { getDb } from '@/db';
-import { money, shortDate, timeAgo, todayIso } from '@/lib/format';
+import { amountTone, heroMoney, money, percent, timeAgo, todayIso } from '@/lib/format';
 import { RANGES, type Range } from '@/lib/performance';
 import { BENCHMARKS } from '@/server/prices';
 import { accountKind, Performance } from './Performance';
-import { HoldingsByAccount, HoldingsByTicker, HoldingsViewSwitch, type HoldingsView } from './HoldingsList';
-import { HoldingsSort } from './HoldingsSort';
-import { holdingHref, holdingMetrics, sortHoldings, tickerKey } from '@/lib/holding-groups';
+import { HoldingsByAccount, HoldingsByTicker, HoldingsInAccount, HoldingsViewSwitch, type HoldingsView } from './HoldingsList';
+import { HoldingsSort, HoldingsSortProvider } from './HoldingsSort';
 import { getHoldingsSort } from '@/server/mutations';
 import { institutionColor } from '@/lib/institutions';
 import { requireUser } from '@/server/auth';
+import { myFeatures } from '@/server/features';
 import { listAccounts, listConnections, type HoldingRow } from '@/server/data';
 import { listLiveHoldings } from '@/server/quotes';
-import { priceSourceNote } from '@/lib/live-prices';
+import { latestQuoteTime, priceSourceNote } from '@/lib/live-prices';
 import { listManualHoldings } from '@/server/manual-holdings';
-import { investmentTotals } from '@/lib/investment-totals';
+import { gainBasisText, gainPercent, investmentTotals } from '@/lib/investment-totals';
 import { ManualHoldings } from '@/components/ManualHoldings';
-import { HoldingLine } from '@/components/HoldingLine';
 import { plaidConfigured } from '@/server/plaid';
 
 export const metadata = { title: 'Investments' };
@@ -38,7 +37,6 @@ const TYPE_LABELS: Record<string, string> = {
 };
 const COLORS = ['#0f766e', '#2563eb', '#9333ea', '#d97706', '#dc2626', '#0891b2', '#64748b'];
 const typeOf = (h: Pick<HoldingRow, 'isCash' | 'type'>) => (h.isCash ? 'Cash' : (TYPE_LABELS[h.type ?? ''] ?? 'Other'));
-const pct = (v: number) => `${v >= 0 ? '+' : ''}${(v * 100).toFixed(1)}%`;
 
 export default async function InvestmentsPage({
   searchParams,
@@ -53,12 +51,13 @@ export default async function InvestmentsPage({
   const range: Range = (RANGES as readonly string[]).includes(rangeParam ?? '') ? (rangeParam as Range) : '1Y';
   const bench = BENCHMARKS.find((b) => b.symbol === benchParam) ?? BENCHMARKS[0];
   const db = await getDb();
-  const [allHoldings, accounts, connections, allManual, sort] = await Promise.all([
+  const [allHoldings, accounts, connections, allManual, sort, features] = await Promise.all([
     listLiveHoldings(db),
     listAccounts(db),
     listConnections(db),
     listManualHoldings(db),
     getHoldingsSort(db, user.id),
+    myFeatures(),
   ]);
   const investAccounts = accounts.filter((a) => !a.hidden && (a.type === 'investment' || a.type === 'retirement'));
   // Holdings from the brokerage. Gain, cost and performance use only these.
@@ -67,7 +66,6 @@ export default async function InvestmentsPage({
   const reported = new Set(allHoldings.map((h) => h.accountId));
   const manual = allManual.filter((h) => !reported.has(h.accountId) && (!account || h.accountId === Number(account)));
   const shown = [...holdings, ...manual].sort((a, b) => b.valueCents - a.valueCents);
-  const manualIds = new Set(manual.map((h) => h.securityId));
   const selected = account ? (investAccounts.find((a) => a.id === Number(account)) ?? null) : null;
   const inView = selected ? [selected] : investAccounts;
 
@@ -90,11 +88,13 @@ export default async function InvestmentsPage({
     ? (investAccounts.find((a) => a.id === Number(account))?.balanceCents ?? 0)
     : investAccounts.reduce((s, a) => s + a.balanceCents, 0);
   // Same function as the Tally agent's answer, so both say the same gain.
-  const { costCents: cost, gainCents: gain } = investmentTotals(inView, holdings);
-  // An account with no holdings has no cost from the brokerage; use what you typed in, if anything.
-  const manualCost = selected && holdings.length === 0 ? selected.costBasisCents : null;
-  const tileCost = manualCost ?? cost;
-  const tileGain = manualCost !== null ? selected!.balanceCents - manualCost : gain;
+  const totals = investmentTotals(inView, holdings);
+  const gain = totals.gainCents;
+  // One line for the gain everywhere on the page: what it's a percentage of, and what it leaves out.
+  const gainText = totals.hasCost ? `${gain > 0 ? '+' : ''}${money(gain)}` : '—';
+  const gainBasis = gainBasisText(totals, money);
+  // The cost you type in is for an account whose brokerage sends no cost for anything it holds.
+  const brokerageCost = holdings.some((h) => !h.isCash && h.costBasisCents !== null);
   const held = shown.reduce((s, h) => s + h.valueCents, 0);
   const byType = [...shown.reduce((m, h) => m.set(typeOf(h), (m.get(typeOf(h)) ?? 0) + h.valueCents), new Map<string, number>())]
     .sort((a, b) => b[1] - a[1])
@@ -117,6 +117,12 @@ export default async function InvestmentsPage({
   const cashHeld = shown.filter((h) => h.isCash).reduce((s, h) => s + h.valueCents, 0);
   const retirement = investAccounts.filter((a) => a.type === 'retirement').reduce((s, a) => s + a.balanceCents, 0);
   const priceNote = priceSourceNote(holdings);
+  // Two bases on one page (QA finding 13): holdings are valued at live quotes; account balances (the
+  // totals here and in Performance) are what the brokerage last reported. Each says which, and when.
+  const quotedAt = latestQuoteTime(holdings);
+  const balancesAt = inView.map((a) => a.balanceUpdatedAt).filter((d): d is Date => d !== null).sort((a, b) => +new Date(a) - +new Date(b)).at(-1) ?? null;
+  const balanceBasis = `Brokerage balance${inView.length === 1 ? '' : 's'}${balancesAt ? `, updated ${timeAgo(new Date(balancesAt))}` : ''}`;
+  const holdingsBasis = quotedAt ? `Live prices, as of ${timeAgo(quotedAt)}` : priceNote;
 
   return (
     <>
@@ -125,22 +131,32 @@ export default async function InvestmentsPage({
         subtitle={priceNote ?? undefined}
         actions={<SyncButton />}
       />
-      <div className="mb-4 flex flex-wrap gap-3">
-        <div className="card min-w-[16rem] flex-[2_1_20rem] p-4">
+      {/* Two up on a phone (value and gain), with what they cover in one line under them; three cards on wider screens. */}
+      <div className="mb-4 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:gap-3" data-testid="investment-summary">
+        <div className="card min-w-0 p-3 sm:min-w-[16rem] sm:flex-[2_1_20rem] sm:p-4">
           <p className="text-xs text-muted">Total value</p>
-          <p className="num whitespace-nowrap text-3xl font-bold tracking-tight">{money(value)}</p>
-          {!account && retirement > 0 && <p className="text-xs text-muted">{money(retirement)} in retirement accounts</p>}
+          <p className="num whitespace-nowrap text-xl font-bold tracking-tight sm:text-3xl">{heroMoney(value)}</p>
+          <p className="hidden text-[11px] text-muted sm:block" data-testid="value-basis">
+            {balanceBasis}
+            {!account && retirement > 0 && ` · ${money(retirement)} in retirement accounts`}
+          </p>
         </div>
-        <div className="card min-w-[11rem] flex-[1_1_11rem] p-4">
+        <div className="card min-w-0 p-3 sm:min-w-[11rem] sm:flex-[1_1_11rem] sm:p-4">
           <p className="text-xs text-muted">Gain</p>
-          <p className={`num whitespace-nowrap text-xl font-bold ${gain < 0 ? 'text-neg' : 'text-pos'}`}>{money(gain)}</p>
-          <p className="text-xs text-muted">{cost > 0 ? `${pct(gain / cost)} on cost` : 'No cost basis'}</p>
+          <p className={`num whitespace-nowrap text-xl font-bold ${amountTone(gain)}`}>{gainText}</p>
+          {totals.hasCost && <p className={`num text-xs font-medium sm:hidden ${amountTone(gain)}`}>{percent(gainPercent(totals), { signed: true })}</p>}
+          <p className="hidden text-[11px] text-muted sm:block" data-testid="gain-basis">{gainBasis}</p>
         </div>
-        <div className="card min-w-[11rem] flex-[1_1_11rem] p-4">
+        <div className="card hidden min-w-0 p-3 sm:block sm:min-w-[11rem] sm:flex-[1_1_11rem] sm:p-4">
           <p className="text-xs text-muted">Holdings</p>
-          <p className="num text-xl font-bold">{shown.length}</p>
-          <p className="text-xs text-muted">in {account ? 1 : investAccounts.length} account{investAccounts.length === 1 || account ? '' : 's'}</p>
+          <p className="num text-lg font-bold sm:text-xl">{shown.length}</p>
+          <p className="text-[11px] text-muted">in {account ? 1 : investAccounts.length} account{investAccounts.length === 1 || account ? '' : 's'}</p>
         </div>
+        <p className="col-span-2 px-1 text-[11px] leading-snug text-muted sm:hidden">
+          Gain {gainBasis} · {shown.length} holding{shown.length === 1 ? '' : 's'} in {account ? 1 : investAccounts.length} account
+          {investAccounts.length === 1 || account ? '' : 's'} · {balanceBasis}
+          {!account && retirement > 0 && ` · ${money(retirement)} in retirement accounts`}
+        </p>
       </div>
 
       <AccountSwitcher
@@ -198,8 +214,9 @@ export default async function InvestmentsPage({
               </div>
               <div className="rounded-xl bg-surface-2 p-3">
                 <dt className="text-xs text-muted">Gain on cost</dt>
-                <dd className={`num font-semibold ${tileCost > 0 ? (tileGain < 0 ? 'text-neg' : 'text-pos') : ''}`}>{tileCost > 0 ? `${money(tileGain)} · ${pct(tileGain / tileCost)}` : '—'}</dd>
-                {manualCost !== null && <dd className="text-[11px] text-muted">From the amount you entered</dd>}
+                <dd className={`num font-semibold ${amountTone(gain)}`}>{totals.hasCost ? `${gainText} · ${percent(gainPercent(totals), { signed: true })}` : '—'}</dd>
+                {totals.typedCostCount > 0 && <dd className="text-[11px] text-muted">From the amount you entered</dd>}
+                {(totals.missingCostCount > 0 || !totals.hasCost) && <dd className="text-[11px] text-muted">{gainBasis}</dd>}
               </div>
               <div className="rounded-xl bg-surface-2 p-3">
                 <dt className="text-xs text-muted">Connection</dt>
@@ -236,7 +253,7 @@ export default async function InvestmentsPage({
                 items={manual.map(({ manualId, name, ticker, type, percent, shares, valueCents }) => ({ manualId, name, ticker, type, percent, shares, valueCents }))}
               />
             )}
-            {holdings.length === 0 && <CostBasisForm
+            {!brokerageCost && <CostBasisForm
                 key={`${selected.id}-${selected.costBasisCents}-${selected.costShares}-${selected.costAvgPrice}`}
                 accountId={selected.id}
                 costBasisCents={selected.costBasisCents}
@@ -271,36 +288,47 @@ export default async function InvestmentsPage({
             )
           }
         >
-          {shown.length > 0 && <HoldingsSort key={`${sort.key}:${sort.dir}`} sort={sort} />}
+          {shown.length > 0 && holdingsBasis && (
+            <p className="mb-2 text-xs text-muted" data-testid="holdings-basis">
+              {holdingsBasis}. Holdings are valued at these prices; account totals use the brokerage&apos;s balance, so the two can differ a little.
+            </p>
+          )}
           {shown.length === 0 ? (
             <Empty>No holdings in this account.</Empty>
-          ) : !account && view === 'ticker' ? (
-            <HoldingsByTicker rows={shown} total={held} sort={sort} />
-          ) : !account ? (
-            <HoldingsByAccount rows={shown} query={keep} total={held} sort={sort} />
           ) : (
-            <ul className="divide-y divide-line">
-              {sortHoldings(shown, sort, (h) => holdingMetrics(h)).map((h) => {
-                const entered = manualIds.has(h.securityId) ? manual.find((m) => m.securityId === h.securityId) : undefined;
-                return (
-                  <li key={`${h.accountId}-${h.securityId}`}>
-                    <HoldingLine
-                      href={holdingHref(tickerKey(h), h.accountId)}
-                      ticker={h.ticker}
-                      name={h.name}
-                      isCash={h.isCash}
-                      quantity={h.quantity}
-                      price={h.price}
-                      valueCents={h.valueCents}
-                      gainCents={h.costBasisCents === null || h.isCash ? null : h.valueCents - h.costBasisCents}
-                      costCents={h.costBasisCents ?? 0}
-                      color={institutionColor(h.institutionName)}
-                      note={entered ? `${entered.percent}% of the account · entered by you` : h.edited ? 'edited by you' : undefined}
-                    />
-                  </li>
-                );
-              })}
-            </ul>
+            // The buttons and the list share the sort on screen, so a tap re-orders at once.
+            <HoldingsSortProvider sort={sort}>
+              <HoldingsSort view={account ? 'single' : view} />
+              {!account && view === 'ticker' ? (
+                <HoldingsByTicker rows={shown} total={held} sort={sort} />
+              ) : !account ? (
+                <HoldingsByAccount
+                  rows={shown}
+                  query={keep}
+                  total={held}
+                  sort={sort}
+                  balances={Object.fromEntries(investAccounts.map((a) => [a.id, a.balanceCents]))}
+                  masks={Object.fromEntries(investAccounts.map((a) => [a.id, a.mask]))}
+                />
+              ) : (
+                <HoldingsInAccount
+                  rows={shown}
+                  sort={sort}
+                  notes={Object.fromEntries(
+                    manual.map((m) => [`${m.accountId}-${m.securityId}`, `${m.percent}% of the account · entered by you`]),
+                  )}
+                />
+              )}
+            </HoldingsSortProvider>
+          )}
+          {/* The watchlist lives in Home's Investment watch (Home is a chat while the agent is on). */}
+          {features.has('investmentWatch') && !features.has('agent') && (
+            <p className="mt-2 flex flex-wrap items-center gap-x-2 border-t border-line pt-2 text-xs text-muted">
+              Following tickers you don&apos;t own?
+              <Link href="/#watchlist" className="flex min-h-11 items-center text-sm font-medium text-accent">
+                Your watchlist on Home →
+              </Link>
+            </p>
           )}
         </Card>
 

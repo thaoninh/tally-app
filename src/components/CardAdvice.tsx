@@ -1,5 +1,6 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { Copy, RefreshCw, Sparkles } from 'lucide-react';
 import { useState, useTransition } from 'react';
 import { cardAdviceStatus, cardAdviceSuggestions } from '@/app/actions';
@@ -34,7 +35,7 @@ export function CardAdvice({
   const ask = (refresh: boolean) =>
     start(async () => {
       setMessage(null);
-      const result = await cardAdviceSuggestions(refresh);
+      const result = await cardAdviceSuggestions(refresh).catch(offline);
       if (result.ok) setState(result.data);
       else setMessage(result.error);
     });

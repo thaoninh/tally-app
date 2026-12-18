@@ -12,6 +12,7 @@ import { TallyCard, type Shown } from '../AskTally';
 import { AgentMenu } from './AgentMenu';
 import { AgentPanel } from './Panels';
 import { TallyFace, type FaceState } from './TallyFace';
+import { ScrollRow } from '../ScrollRow';
 
 /** One message on screen: a saved one, or the answer being written. */
 type Bubble = {
@@ -103,7 +104,8 @@ export function AgentChat({
       case 'cards':
         return patch(key, (b) => ({ ...b, cards: [...b.cards, ...e.cards.map((card) => ({ card, state: 'open' as const }))] }));
       case 'done':
-        return patch(key, (b) => ({ ...b, face: 'speak', note: e.note }));
+        // The saved answer, when a repeated sentence was taken out of what streamed.
+        return patch(key, (b) => ({ ...b, face: 'speak', note: e.note, ...(e.text !== undefined && { text: e.text }) }));
       case 'error':
         return patch(key, (b) => ({ ...b, face: 'off', text: b.text || e.message }));
     }
@@ -255,7 +257,7 @@ export function AgentChat({
       <div className="border-t border-line bg-surface">
         <div className="mx-auto max-w-3xl">
           {!busy && (
-            <div className="flex gap-2 overflow-x-auto px-4 pt-3 [scrollbar-width:none]">
+            <ScrollRow label="Suggested questions" className="flex gap-2 px-4 pt-3">
               {suggestions.map((s) => (
                 <button
                   key={s}
@@ -266,7 +268,7 @@ export function AgentChat({
                   {s}
                 </button>
               ))}
-            </div>
+            </ScrollRow>
           )}
           <form
             className="flex items-end gap-2 px-4 pb-2 pt-3"

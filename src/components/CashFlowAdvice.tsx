@@ -1,5 +1,6 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { Copy, Download, RefreshCw, Sparkles, Star, X } from 'lucide-react';
 import { useEffect, useRef, useState, useTransition } from 'react';
 import { cashFlowPromptFor, cashFlowSuggestions, cashFlowSuggestionsStatus } from '@/app/actions';
@@ -42,7 +43,7 @@ export function CashFlowAdvice({
     setOpen(true);
     setMessage(null);
     start(async () => {
-      const result = await cashFlowPromptFor(periodKey);
+      const result = await cashFlowPromptFor(periodKey).catch(offline);
       if (result.ok) {
         setLoaded(result.data);
         setState(result.data.state);
@@ -60,7 +61,7 @@ export function CashFlowAdvice({
   const ask = (refresh: boolean) =>
     start(async () => {
       setMessage(null);
-      const result = await cashFlowSuggestions(periodKey, refresh);
+      const result = await cashFlowSuggestions(periodKey, refresh).catch(offline);
       if (result.ok) setState(result.data);
       else setMessage(result.error);
     });

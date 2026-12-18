@@ -4,6 +4,8 @@ import { Fingerprint, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useState, useTransition } from 'react';
 import { authClient, deviceCanUsePasskeys, deviceLabel } from '@/lib/auth-client';
 import { needsRecentSignIn, PASSKEY_SETUP_RETURN } from '@/lib/passkey';
+import { rememberPasskeyHere } from '@/lib/login';
+import { useConfirm } from './Feedback';
 import { buttonClass } from './ui';
 
 type Key = { id: string; name?: string | null; createdAt?: string | Date | null };
@@ -19,6 +21,7 @@ export function PasskeySettings({ google, justConfirmed }: { google: boolean; ju
   );
   const [confirm, setConfirm] = useState(false);
   const [pending, start] = useTransition();
+  const ask = useConfirm();
 
   const load = useCallback(async () => {
     const result = await authClient.passkey.listUserPasskeys();
@@ -45,15 +48,27 @@ export function PasskeySettings({ google, justConfirmed }: { google: boolean; ju
         setNote({ text: cancelled ? 'Cancelled.' : (result.error.message ?? 'Could not set it up.'), error: !cancelled });
         return;
       }
+      // The sign-in page leads with Face ID / fingerprint on this device from now on.
+      rememberPasskeyHere(true);
       setNote({ text: 'Done. Next time, tap “Sign in with Face ID or fingerprint”.', error: false });
       await load();
     });
 
-  const remove = (key: Key) =>
+  const remove = async (key: Key) => {
+    const ok = await ask({
+      title: `Remove ${key.name || 'this passkey'}?`,
+      body: "That device can't sign in with Face ID or a fingerprint until you set it up there again.",
+      confirmLabel: 'Remove',
+      danger: true,
+    });
+    if (!ok) return;
     start(async () => {
-      await authClient.passkey.deletePasskey({ id: key.id });
+      setNote(null);
+      const result = await authClient.passkey.deletePasskey({ id: key.id }).catch((error: unknown) => ({ error: { message: String(error) } }));
+      if (result?.error) setNote({ text: result.error.message || 'Could not remove it. Please try again.', error: true });
       await load();
     });
+  };
 
   return (
     <div>
@@ -69,11 +84,12 @@ export function PasskeySettings({ google, justConfirmed }: { google: boolean; ju
               <button
                 type="button"
                 aria-label={`Remove ${key.name || 'passkey'}`}
+                title={`Remove ${key.name || 'passkey'}`}
                 disabled={pending}
-                className="rounded-lg p-2 text-muted hover:bg-surface-2 hover:text-neg"
+                className="inline-flex size-11 shrink-0 items-center justify-center rounded-xl text-muted hover:bg-surface-2 hover:text-neg disabled:opacity-50"
                 onClick={() => remove(key)}
               >
-                <Trash2 className="size-4" />
+                <Trash2 className="size-4" aria-hidden />
               </button>
             </li>
           ))}

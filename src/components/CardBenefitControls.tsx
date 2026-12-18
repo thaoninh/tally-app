@@ -1,7 +1,9 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { useState, useTransition } from 'react';
 import { chooseCardPerk, chooseCardProduct } from '@/app/actions';
+import { useToast } from './Feedback';
 
 /** Picks which card product an account is (Plaid often names a card just "CREDIT CARD"). */
 export function CardProductPicker({
@@ -27,7 +29,7 @@ export function CardProductPicker({
         onChange={(e) =>
           start(async () => {
             setError(null);
-            const result = await chooseCardProduct(accountId, e.target.value || null);
+            const result = await chooseCardProduct(accountId, e.target.value || null).catch(offline);
             if (!result.ok) setError(result.error);
           })
         }
@@ -50,12 +52,16 @@ export function CardProductPicker({
 export function PerkToggle({ accountId, benefitKey, using, label }: { accountId: number; benefitKey: string; using: boolean | null; label: string }) {
   const [pending, start] = useTransition();
   const [value, setValue] = useState(using);
+  const toast = useToast();
   const choose = (next: boolean | null) =>
     start(async () => {
       const before = value;
       setValue(next);
-      const result = await chooseCardPerk(accountId, benefitKey, next);
-      if (!result.ok) setValue(before);
+      const result = await chooseCardPerk(accountId, benefitKey, next).catch(offline);
+      if (!result.ok) {
+        setValue(before);
+        toast.error(result.error);
+      }
     });
   const button = (on: boolean, text: string) => (
     <button

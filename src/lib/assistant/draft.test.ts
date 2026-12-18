@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AI_SCHEMA, assistantPrompt, draftsFromAi, findAmount, readEntry, readsAsOneEntry } from './draft';
+import { AI_SCHEMA, assistantPrompt, categoryIn, draftsFromAi, fillFromSentence, findAmount, QUESTION_REPLY, readCategorize, readDelete, readEntry, readsAsOneEntry } from './draft';
 import { bestMatches, nameScore } from './match';
 
 describe('the built-in reader', () => {
@@ -221,5 +221,60 @@ describe('filling what Gemini left out of version 2 answers', () => {
     });
     const mine = [{ tool: 'addHolding' as const, holding: 'VTI', account: 'Roth', percent: 10 }];
     expect(fillFromSentence(mine, 'add VTI to my IRA as 20%')).toBe(mine);
+  });
+});
+
+describe('filing a charge under the category the sentence names (QA 2026-12-17)', () => {
+  it('reads the category at the end of the sentence', () => {
+    expect(categoryIn('categorize the Costco charge as Groceries')).toBe('Groceries');
+    expect(categoryIn('put all Shell charges in November under Gas & car.')).toBe('Gas & car');
+    expect(categoryIn('move the Uber ride to the Travel category')).toBe('Travel');
+    expect(categoryIn('file all Uber charges in November as Travel')).toBe('Travel');
+    expect(categoryIn('put the Costco charge in November')).toBeUndefined();
+    expect(categoryIn('change the $400 income on Nov 20 to $450')).toBeUndefined();
+  });
+
+  it('fills in the category when Gemini left it out', () => {
+    expect(fillFromSentence([{ tool: 'setCategory', find: { text: 'Costco' } }], 'categorize the Costco charge as Groceries')).toEqual([
+      { tool: 'setCategory', find: { text: 'Costco' }, category: 'Groceries' },
+    ]);
+    // Gemini's own pick wins.
+    const picked = [{ tool: 'setCategory' as const, find: { text: 'Costco' }, categoryId: 7 }];
+    expect(fillFromSentence(picked, 'categorize the Costco charge as Groceries')).toBe(picked);
+  });
+
+  it('reads a filing request without Gemini', () => {
+    expect(readCategorize('categorize the Costco charge as Groceries')).toEqual({ tool: 'setCategory', find: { text: 'Costco' }, category: 'Groceries' });
+    expect(readCategorize('Put the Costco charge on Dec 2 under Groceries')).toEqual({ tool: 'setCategory', find: { text: 'Costco', dateText: 'dec 2' }, category: 'Groceries' });
+    expect(readCategorize('file all Shell charges in November as Gas & car')).toEqual({
+      tool: 'setCategory',
+      find: { text: 'Shell', periodText: 'November', all: true },
+      category: 'Gas & car',
+    });
+    expect(readCategorize('mark Netflix as recurring')).toBeNull();
+    expect(readCategorize('income of $400 on Nov 20')).toBeNull();
+  });
+
+  it('never tells Gemini Ask Tally can only make changes, and gives it the real pages', () => {
+    const prompt = assistantPrompt('x', { today: '2026-12-04', accounts: [], categories: [], incomeSources: [], pages: 'Pages in this app: Home, Accounts.' });
+    expect(prompt).not.toMatch(/only make changes/i);
+    expect(prompt).toContain('Pages in this app: Home, Accounts.');
+    expect(prompt).toContain('Request: categorize the Costco charge as Groceries');
+    expect(draftsFromAi({ actions: [{ tool: 'reply', question: true }] })).toEqual([{ tool: 'reply', text: QUESTION_REPLY, question: true }]);
+    expect(draftsFromAi({ actions: [{ tool: 'reply', reply: 'Hi!' }] })).toEqual([{ tool: 'reply', text: 'Hi!' }]);
+  });
+});
+
+describe('readDelete (QA 2026-12-18)', () => {
+  it('reads a plain delete of one entry, with its amount and date when given', () => {
+    expect(readDelete('Delete the Farmers market entry')).toEqual({ tool: 'deleteEntry', find: { text: 'Farmers market' } });
+    expect(readDelete('please remove the $35 farmers market one on Nov 2.')).toEqual({ tool: 'deleteEntry', find: { text: 'farmers market', amountCents: 3500, dateText: 'nov 2' } });
+    expect(readDelete('delete the side income I added by hand')).toEqual({ tool: 'deleteEntry', find: { text: 'side income' } });
+  });
+
+  it('leaves anything else to Gemini', () => {
+    for (const s of ['delete the farmers market entry and the market run one', 'remove Netflix from recurring', 'delete the Groceries category', 'delete all Shell charges', 'delete the', 'spent $35 at the market']) {
+      expect(readDelete(s), s).toBeNull();
+    }
   });
 });

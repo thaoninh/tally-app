@@ -1,9 +1,11 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import { removeManualHolding, saveManualHolding } from '@/app/actions';
+import { useAction, useConfirm } from './Feedback';
 import { buttonClass } from './ui';
 
 export type ManualHoldingItem = { manualId: number; name: string; ticker: string | null; type: string | null; percent: number; shares: number | null; valueCents: number };
@@ -67,7 +69,7 @@ function HoldingForm({
         type: (d.type || null) as 'mutual fund' | 'etf' | 'equity' | 'fixed income' | 'cash' | null,
         percent,
         shares: shares && shares > 0 ? shares : null,
-      });
+      }).catch(offline);
       if (!result.ok) return setError(result.error);
       router.refresh();
       onDone();
@@ -146,12 +148,15 @@ export function ManualHoldings({
   const [editing, setEditing] = useState<number | 'new' | null>(null);
   const total = items.reduce((s, i) => s + i.percent, 0);
   const remaining = 100 - total;
+  const confirm = useConfirm();
+  const act = useAction();
 
-  const remove = (item: ManualHoldingItem) => {
-    if (!window.confirm(`Remove ${item.name} from this account's holdings?`)) return;
+  const remove = async (item: ManualHoldingItem) => {
+    const ok = await confirm({ title: `Remove ${item.name}?`, body: "It comes off this account's holdings.", confirmLabel: 'Remove', danger: true });
+    if (!ok) return;
     start(async () => {
-      await removeManualHolding(item.manualId);
-      router.refresh();
+      const done = await act(() => removeManualHolding(item.manualId), { success: `${item.name} removed` });
+      if (done.ok) router.refresh();
     });
   };
 

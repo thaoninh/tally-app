@@ -8,12 +8,14 @@ import {
   RuleList,
   SignOutButton,
 } from '@/components/SettingsForms';
-import { PageHeader, Section } from '@/components/ui';
+import { buttonClass, PageHeader, Section } from '@/components/ui';
 import { getDb } from '@/db';
 import { googleLoginEnabled, household, requireUser } from '@/server/auth';
 import { listCategories, listRules, type CategoryRow } from '@/server/data';
 import { childrenOf, isTopLevelChoice, propertiesOf } from '@/lib/categories';
 import { recentEvents } from '@/server/events';
+import { RecentProblems } from '@/components/RecentProblems';
+import { problemView } from '@/lib/friendly-error';
 import { getNotificationPrefs, getPhoneNumber, getThemeChoice } from '@/server/mutations';
 import { vapidPublicKey } from '@/server/notify';
 import { NotificationSettings } from '@/components/NotificationSettings';
@@ -22,7 +24,7 @@ import { FeatureSettings } from '@/components/FeatureSettings';
 import { ThemeSettings } from '@/components/ThemeSettings';
 import { featureBlock, offeredFeatures } from '@/lib/features';
 import { featureSetup } from '@/server/feature-setup';
-import { THEMES } from '@/lib/themes';
+import { themeLabel } from '@/lib/themes';
 import { myFeatures } from '@/server/features';
 import { HouseholdSettings, IdentitySettings } from '@/components/SelfHostSettings';
 import { appName } from '@/lib/app-name';
@@ -56,7 +58,16 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
   const offered = offeredFeatures(setup);
   return (
     <>
-      <PageHeader title="Settings" subtitle={`Signed in as ${user.email}`} actions={<SignOutButton />} />
+      <PageHeader
+        title="Settings"
+        subtitle={
+          <>
+            Signed in as {user.email}
+            <span className="block text-xs">Changes save as you make them; a “Saved” note confirms each one.</span>
+          </>
+        }
+        actions={<SignOutButton />}
+      />
       <OpenOnHash />
       <div className="space-y-3">
         {isSelfHosted() && (
@@ -76,7 +87,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           </>
         )}
         <div id="features" className="scroll-mt-20">
-          <Section title="Features" color="var(--color-accent)" hint={`${features.size} of ${offered.length} on · ${THEMES.find((t) => t.key === theme)?.label} theme`}>
+          <Section title="Features" color="var(--color-accent)" hint={`${features.size} of ${offered.length} on · ${themeLabel(theme)} theme`}>
             <div className="mb-4 border-b border-line pb-4">
               <ThemeSettings theme={theme} appIcon={appIcon} />
             </div>
@@ -157,33 +168,35 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           <RuleList rules={rules} categories={categories} />
         </Section>
         <Section title="Recent problems" color="#f97316" hint={events.length === 0 ? 'None recorded' : `${events.length} recent`}>
-          {events.length === 0 ? (
-            <p className="text-sm text-muted">No problems recorded.</p>
-          ) : (
-            <ul className="divide-y divide-line text-sm">
-              {events.map((e) => (
-                <li key={e.id} className="py-2">
-                  <span className="text-xs text-muted">
-                    {new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' }).format(e.createdAt)} ·{' '}
-                    {e.kind === 'plaid-link' ? 'Connecting a bank' : e.kind === 'sync' ? 'Refreshing' : e.kind === 'holdings' ? 'Holdings' : 'Tally'}
-                  </span>
-                  <span className="block">{e.message}</span>
-                  {e.details && (
-                    <details className="mt-1 text-xs text-muted">
-                      <summary className="cursor-pointer">Details</summary>
-                      <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-all rounded-lg bg-surface-2 p-2">{e.details}</pre>
-                    </details>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
+          {/* Plain words; the technical text stays under Details. Dismiss with Undo (QA 2026-12-18 B8). */}
+          <RecentProblems
+            items={events.map((e) => {
+              const p = problemView(e);
+              return {
+                id: e.id,
+                when: new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' }).format(e.createdAt),
+                area: p.area,
+                text: p.text,
+                technical: p.technical ?? null,
+              };
+            })}
+          />
         </Section>
         <Section title="Fill gaps from a report" color="#64748b" hint="Add transactions Tally is missing" action={<Link href="/settings/report-gaps" className="text-sm font-medium text-accent">Open</Link>}>
           <p className="text-sm text-muted">
             Add only the transactions Tally is missing (cards Plaid can&apos;t connect, or older dates) from another
             app&apos;s export. Shows a dry run first; filled-in rows are marked “From report”.
           </p>
+        </Section>
+        <Section title="Export your data" color="#0f766e" hint="CSV and a full backup">
+          <p className="mb-3 text-sm text-muted">
+            Download every transaction as a spreadsheet, or a backup of your accounts, categories, rules, income,
+            mortgages, Forecast plan and transactions. Bank connections and their keys are never included.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <a href="/api/export/transactions.csv" download className={`${buttonClass.secondary} min-h-11`}>Transactions (CSV)</a>
+            <a href="/api/export/backup.json" download className={`${buttonClass.secondary} min-h-11`}>Full backup (JSON)</a>
+          </div>
         </Section>
         <div id="household" className="scroll-mt-20">
           {(() => {

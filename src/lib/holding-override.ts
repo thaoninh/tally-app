@@ -14,6 +14,21 @@ type Position = { quantity: number; price: number; valueCents: number; costBasis
 /** Share counts come back from Plaid as floats; treat anything this close as the same count. */
 const SAME_SHARES = 1e-6;
 
+/**
+ * The cost basis to save for a position this refresh. Brokerages sometimes send no cost basis for a
+ * holding they sent one for the day before (QA 2026-12-18: four holdings dropped out of the gain after a
+ * Refresh). While the share count is the same, the cost hasn't changed, so the last known cost is kept
+ * (`kept`). A different share count means a buy or sale whose cost isn't known, so it stays unknown.
+ */
+export function costToSave(
+  previous: { quantity: number; costBasisCents: number | null } | undefined,
+  next: { quantity: number; costBasisCents: number | null },
+): { costBasisCents: number | null; kept: boolean } {
+  if (next.costBasisCents !== null || !previous || previous.costBasisCents === null) return { costBasisCents: next.costBasisCents, kept: false };
+  if (Math.abs(previous.quantity - next.quantity) >= SAME_SHARES) return { costBasisCents: null, kept: false };
+  return { costBasisCents: previous.costBasisCents, kept: true };
+}
+
 /** True while the brokerage still sends exactly what it sent when you saved the edit. */
 export function overrideStillApplies(holding: Position, o: OverrideFields): boolean {
   return Math.abs(holding.quantity - o.plaidQuantity) < SAME_SHARES && holding.costBasisCents === o.plaidCostBasisCents;

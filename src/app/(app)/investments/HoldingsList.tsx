@@ -1,10 +1,14 @@
+'use client';
+
 import Link from 'next/link';
 import { ChevronDown } from 'lucide-react';
 import { Gain, HoldingLine } from '@/components/HoldingLine';
 import { Money } from '@/components/ui';
 import { groupByAccount, groupByTicker, holdingHref, holdingMetrics, sortHoldings, tickerKey, type HoldingSort } from '@/lib/holding-groups';
 import { institutionColor } from '@/lib/institutions';
+import { money } from '@/lib/format';
 import type { HoldingRow } from '@/server/data';
+import { useHoldingsSort } from './HoldingsSort';
 
 export type HoldingsView = 'account' | 'ticker';
 
@@ -46,9 +50,27 @@ const summaryClass = 'flex min-h-14 cursor-pointer list-none items-center gap-3 
 const chevron = <ChevronDown className="size-4 shrink-0 text-muted transition group-open:rotate-180" aria-hidden />;
 
 /** Holdings grouped by account: each account opens to what it holds; each holding opens its detail page. */
-export function HoldingsByAccount({ rows, query, total, sort }: { rows: Row[]; query: Record<string, string>; total: number; sort: HoldingSort }) {
+export function HoldingsByAccount({
+  rows,
+  query,
+  total,
+  sort,
+  balances = {},
+  masks = {},
+}: {
+  rows: Row[];
+  query: Record<string, string>;
+  total: number;
+  sort: HoldingSort;
+  /** Each account's balance as the brokerage reports it, shown when it differs from the live value. */
+  balances?: Record<number, number>;
+  /** Each account's last 4, so two accounts with one name can be told apart. */
+  masks?: Record<number, string | null>;
+}) {
   const accountLabel = (g: { institutionName: string | null; accountName: string }) => `${g.institutionName ?? 'Manual'} ${g.accountName}`;
-  const groups = sortHoldings(groupByAccount(rows), sort, (g) => ({ ...g, name: accountLabel(g) }));
+  // The sort on screen (HoldingsSortProvider), so a tap re-orders at once.
+  const order = useHoldingsSort(sort);
+  const groups = sortHoldings(groupByAccount(rows), order, (g) => ({ ...g, name: accountLabel(g) }));
   return (
     <ul className="divide-y divide-line">
       {groups.map((g) => {
@@ -62,6 +84,7 @@ export function HoldingsByAccount({ rows, query, total, sort }: { rows: Row[]; q
                   <span className="line-clamp-2 text-sm font-semibold leading-snug">{g.accountName}</span>
                   <span className="block text-xs text-muted">
                     <span className="font-medium" style={{ color }}>{g.institutionName ?? 'Manual'}</span>
+                    {masks[g.accountId] ? ` ••${masks[g.accountId]}` : ''}
                     {` · ${g.holdings.length} holding${g.holdings.length === 1 ? '' : 's'}`}
                     {total > 0 && ` · ${Math.round((g.valueCents / total) * 100)}%`}
                   </span>
@@ -69,11 +92,12 @@ export function HoldingsByAccount({ rows, query, total, sort }: { rows: Row[]; q
                 <span className="shrink-0 text-right">
                   <Money cents={g.valueCents} className="block text-sm font-semibold" />
                   <Gain gain={g.gainCents} cost={g.costCents} className="block text-xs" />
+                  {g.gainCents !== null && g.missingCost && <span className="block text-[11px] text-muted">on {money(g.costCents)} known cost</span>}
                 </span>
                 {chevron}
               </summary>
               <ul className="mb-3 divide-y divide-line rounded-xl bg-surface-2/60 px-2 sm:px-3">
-                {sortHoldings(g.holdings, sort, (h) => holdingMetrics(h)).map((h) => (
+                {sortHoldings(g.holdings, order, (h) => holdingMetrics(h)).map((h) => (
                   <li key={h.securityId}>
                     <HoldingLine
                       href={holdingHref(tickerKey(h), h.accountId)}
@@ -90,6 +114,12 @@ export function HoldingsByAccount({ rows, query, total, sort }: { rows: Row[]; q
                   </li>
                 ))}
               </ul>
+              {balances[g.accountId] !== undefined && Math.abs(balances[g.accountId]! - g.valueCents) >= 100 && (
+                <p className="mb-2 text-xs text-muted" data-testid="brokerage-balance">
+                  Live value {money(g.valueCents)} · brokerage balance {money(balances[g.accountId]!)}, a difference of{' '}
+                  {money(Math.abs(balances[g.accountId]! - g.valueCents))}. Totals and Performance use the brokerage balance.
+                </p>
+              )}
               <p className="mb-3 flex flex-wrap gap-x-4 gap-y-1 text-sm">
                 <Link href={`?${new URLSearchParams({ ...query, account: String(g.accountId) })}`} className="flex min-h-11 items-center font-medium text-accent">
                   Open this account →
@@ -106,7 +136,7 @@ export function HoldingsByAccount({ rows, query, total, sort }: { rows: Row[]; q
 
 /** Holdings added up by ticker across every account; each opens its detail page (shares, cost, every account holding it). */
 export function HoldingsByTicker({ rows, total, sort }: { rows: Row[]; total: number; sort: HoldingSort }) {
-  const groups = sortHoldings(groupByTicker(rows), sort, (g) => ({ ...g, name: g.ticker ?? g.name }));
+  const groups = sortHoldings(groupByTicker(rows), useHoldingsSort(sort), (g) => ({ ...g, name: g.ticker ?? g.name }));
   return (
     <ul className="divide-y divide-line">
       {groups.map((g) => {
@@ -129,6 +159,31 @@ export function HoldingsByTicker({ rows, total, sort }: { rows: Row[]; total: nu
           </li>
         );
       })}
+    </ul>
+  );
+}
+
+/** One account's holdings (Investments with an account picked), each opening its detail page. */
+export function HoldingsInAccount({ rows, sort, notes = {} }: { rows: Row[]; sort: HoldingSort; notes?: Record<string, string> }) {
+  return (
+    <ul className="divide-y divide-line">
+      {sortHoldings(rows, useHoldingsSort(sort), (h) => holdingMetrics(h)).map((h) => (
+        <li key={`${h.accountId}-${h.securityId}`}>
+          <HoldingLine
+            href={holdingHref(tickerKey(h), h.accountId)}
+            ticker={h.ticker}
+            name={h.name}
+            isCash={h.isCash}
+            quantity={h.quantity}
+            price={h.price}
+            valueCents={h.valueCents}
+            gainCents={h.costBasisCents === null || h.isCash ? null : h.valueCents - h.costBasisCents}
+            costCents={h.costBasisCents ?? 0}
+            color={institutionColor(h.institutionName)}
+            note={notes[`${h.accountId}-${h.securityId}`] ?? (h.edited ? 'edited by you' : undefined)}
+          />
+        </li>
+      ))}
     </ul>
   );
 }

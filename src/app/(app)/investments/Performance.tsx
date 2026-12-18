@@ -5,7 +5,7 @@ import { Card, Empty } from '@/components/ui';
 import { and, asc, gte, inArray } from 'drizzle-orm';
 import type { Db } from '@/db';
 import { balanceHistory } from '@/db/schema';
-import { money } from '@/lib/format';
+import { money, timeAgo } from '@/lib/format';
 import { holdingsReturn, rangeStart, RANGES, seriesReturn, type Range } from '@/lib/performance';
 import type { AccountRow, HoldingRow } from '@/server/data';
 import { BENCHMARKS, priceSeries, priceSymbol, refreshPrices } from '@/server/prices';
@@ -137,7 +137,11 @@ export async function Performance({
       key: `a${r.account.id}`,
       name: r.account.name,
       kind: accountKind(r.account),
-      detail: [r.account.institutionName ?? 'Manual', r.account.mask ? `••${r.account.mask}` : null, money(r.account.balanceCents)].filter(Boolean).join(' · '),
+      // The brokerage's balance, labelled as such: Holdings values the same account at live prices (QA finding 13).
+      detail: [
+        [r.account.institutionName ?? 'Manual', r.account.mask ? `••${r.account.mask}` : null].filter(Boolean).join(' '),
+        `Brokerage balance ${money(r.account.balanceCents)}${r.account.balanceUpdatedAt ? `, updated ${timeAgo(new Date(r.account.balanceUpdatedAt))}` : ''}`,
+      ].join(' · '),
       color: r.color,
       total,
       diff: total === null || benchTotal === null ? null : total - benchTotal,
@@ -198,7 +202,7 @@ export async function Performance({
               href={href({ range: r })}
               aria-pressed={r === range}
               scroll={false}
-              className="rounded-lg px-2.5 py-1 text-xs font-semibold text-muted aria-pressed:bg-indigo-500 aria-pressed:text-white"
+              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg px-2.5 text-xs font-semibold text-muted aria-pressed:bg-indigo-500 aria-pressed:text-white"
             >
               {r}
             </Link>
@@ -213,13 +217,13 @@ export async function Performance({
             href={href({ bench: b.symbol })}
             scroll={false}
             aria-pressed={b.symbol === bench.symbol}
-            className="rounded-full border border-line px-2.5 py-1 text-xs font-medium text-muted aria-pressed:border-transparent aria-pressed:bg-ink aria-pressed:text-bg"
+            className="inline-flex min-h-11 items-center rounded-full border border-line px-3 text-xs font-medium text-muted aria-pressed:border-transparent aria-pressed:bg-ink aria-pressed:text-bg"
           >
             {b.label}
           </Link>
         ))}
         {selected && (
-          <Link href={`?${new URLSearchParams({ range, bench: bench.symbol })}#performance`} scroll={false} className="ml-auto text-xs font-medium text-accent">
+          <Link href={`?${new URLSearchParams({ range, bench: bench.symbol })}#performance`} scroll={false} className="ml-auto inline-flex min-h-11 items-center text-xs font-medium text-accent">
             ← All accounts
           </Link>
         )}
@@ -289,13 +293,13 @@ export async function Performance({
                 {detail.map(({ h, ret, weight }) => (
                   <li key={h.securityId} className="flex items-center gap-3 py-2 text-sm">
                     <span
-                      className="w-16 shrink-0 truncate rounded-md bg-surface-2 px-1.5 py-1 text-center text-xs font-bold"
+                      className="w-12 shrink-0 truncate rounded-md bg-surface-2 px-1 py-1 text-center text-[11px] font-bold sm:w-16 sm:px-1.5 sm:text-xs"
                       title={[h.ticker, h.name].filter(Boolean).join(' · ')}
                     >
                       {h.ticker ?? '—'}
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate" title={h.name}>
+                      <span className="line-clamp-2 break-words leading-snug" title={h.name}>
                         {h.name}
                       </span>
                       <span className="mt-1 block h-1.5 rounded-full bg-surface-2">
@@ -308,11 +312,11 @@ export async function Performance({
                         />
                       </span>
                     </span>
-                    <span className="w-24 shrink-0 text-right">
+                    <span className="shrink-0 text-right sm:w-24">
                       <span className="num block whitespace-nowrap font-medium">{money(h.valueCents)}</span>
                       <span className="block text-[11px] text-muted">{Math.round(weight * 100)}% of account</span>
                     </span>
-                    <span className="w-20 shrink-0 text-right">
+                    <span className="shrink-0 text-right sm:w-20">
                       <span className={`num block font-semibold ${ret === null ? 'text-muted' : ret < 0 ? 'text-neg' : 'text-pos'}`}>
                         {h.isCash ? 'Cash' : ret === null ? '—' : pct(ret)}
                       </span>

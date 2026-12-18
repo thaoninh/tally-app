@@ -1,10 +1,13 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import { buttonClass } from '@/components/ui';
 import { saveAppIdentity, saveHousehold } from '@/app/setup-actions';
-import { ICON_COLORS, tallySvg, type IconStyle } from '@/lib/app-icon';
+import { HueSlider } from '@/components/HueSlider';
+import { firstThatFits, ICON_COLORS, iconColor, tallySvg, type IconStyle } from '@/lib/app-icon';
+import { hexToHue, huePalette } from '@/lib/hue';
 
 const field =
   'w-full rounded-xl border border-line bg-surface-2 px-3 py-2.5 text-base outline-none focus:border-accent sm:text-sm';
@@ -68,15 +71,27 @@ export function HouseholdSettings({ me, fixed, editable }: { me: string; fixed: 
   );
 }
 
-/** Shrinks a picked picture to a 512×512 PNG in the browser (center-cropped), as a data: URL. */
-async function squarePng(file: File): Promise<string> {
+/**
+ * Shrinks a picked picture in the browser (center-cropped to a square) to a data: URL short enough to
+ * save: a 512×512 PNG when it fits, else ever smaller JPEGs (photos rarely fit as PNG). Null when even
+ * the smallest is too big.
+ */
+async function iconPicture(file: File): Promise<string | null> {
   const bitmap = await createImageBitmap(file);
   const side = Math.min(bitmap.width, bitmap.height);
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
-  canvas.getContext('2d')!.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, 512, 512);
-  return canvas.toDataURL('image/png');
+  return firstThatFits((t) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = t.size;
+    canvas.height = t.size;
+    const context = canvas.getContext('2d')!;
+    // JPEG has no see-through parts: put the picture on white rather than black.
+    if (t.type === 'image/jpeg') {
+      context.fillStyle = '#ffffff';
+      context.fillRect(0, 0, t.size, t.size);
+    }
+    context.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, t.size, t.size);
+    return canvas.toDataURL(t.type, 'quality' in t ? t.quality : undefined);
+  });
 }
 
 /** Settings → Name and icon on an installer copy (bug #34). */
@@ -95,9 +110,13 @@ export function IdentitySettings({
   const [style, setStyle] = useState<IconStyle>(savedStyle);
   const [color, setColor] = useState(savedColor);
   const [image, setImage] = useState<string | null>(null);
+  const [pictureError, setPictureError] = useState<string | null>(null);
+  const [reading, setReading] = useState(false);
   const [version, setVersion] = useState(0);
   const { run, pending, note } = useSave();
-  const hex = ICON_COLORS.find((c) => c.key === color)?.hex ?? ICON_COLORS[0].hex;
+  const hex = iconColor(color);
+  const sliderPicked = !ICON_COLORS.some((c) => c.key === color);
+  const [hue, setHue] = useState(() => hexToHue(hex));
   const letter = (name.match(/[\p{L}\p{N}]/u)?.[0] ?? 'T').toUpperCase();
 
   return (
@@ -106,7 +125,7 @@ export function IdentitySettings({
       onSubmit={(e) => {
         e.preventDefault();
         run(async () => {
-          const result = await saveAppIdentity({ name, style, color, image });
+          const result = await saveAppIdentity({ name, style, color, image }).catch(offline);
           if (result.ok) setVersion((v) => v + 1);
           return result;
         }, 'Saved. Phones that already have the app on their home screen keep the old icon until it’s added again.');
@@ -139,9 +158,26 @@ export function IdentitySettings({
             className="block w-full text-sm"
             onChange={async (e) => {
               const file = e.target.files?.[0];
-              if (file) setImage(await squarePng(file));
+              if (!file) return;
+              setPictureError(null);
+              setReading(true);
+              try {
+                const picture = await iconPicture(file);
+                if (picture) setImage(picture);
+                else setPictureError('That picture is too big even after shrinking it. Try a smaller one, or a screenshot of it.');
+              } catch {
+                setPictureError('That picture couldn’t be read. Try a PNG or JPEG.');
+              } finally {
+                setReading(false);
+              }
             }}
           />
+          {reading && <p className="mt-1 text-xs text-muted">Shrinking the picture…</p>}
+          {pictureError && (
+            <p className="mt-1 text-sm text-neg" role="alert">
+              {pictureError}
+            </p>
+          )}
           {!image && !hasImage && <p className="mt-1 text-xs text-muted">Pick a square-ish picture; it’s cropped to the middle.</p>}
         </div>
       )}
@@ -159,6 +195,16 @@ export function IdentitySettings({
             </label>
           ))}
         </div>
+        <p className="mt-3 mb-1.5 text-xs text-muted">Or slide along the spectrum to pick your own.</p>
+        <HueSlider
+          hue={hue}
+          picked={sliderPicked}
+          label="Your own icon color"
+          onChange={(h) => {
+            setHue(h);
+            setColor(huePalette(h).accent);
+          }}
+        />
       </fieldset>
       <div className="flex items-center gap-3">
         <span className="text-sm text-muted">Preview</span>
@@ -177,7 +223,7 @@ export function IdentitySettings({
           <img src={`data:image/svg+xml;utf8,${encodeURIComponent(tallySvg('rounded', hex))}`} alt="" className="size-14" />
         )}
       </div>
-      <button className={`${buttonClass.primary} min-h-11`} disabled={pending || (style === 'image' && !image && !hasImage)}>
+      <button className={`${buttonClass.primary} min-h-11`} disabled={pending || reading || (style === 'image' && !image && !hasImage)}>
         {pending ? 'Saving…' : 'Save name and icon'}
       </button>
       {note}

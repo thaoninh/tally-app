@@ -17,8 +17,14 @@ describe('notification links (bug #21)', () => {
     expect(noticeHref({ id: 4, url: '/transactions', tag: 'large-17' })).toBe('/transactions?ids=17');
     // Already linked, or not about transactions: left alone.
     expect(noticeHref({ id: 4, url: '/transactions?ids=1,2', tag: 'new' })).toBe('/transactions?ids=1,2');
-    expect(noticeHref({ id: 4, url: '/accounts', tag: 'login-3' })).toBe('/accounts');
+    expect(noticeHref({ id: 4, url: '/review', tag: 'review' })).toBe('/review');
     expect(noticeHref({ id: 4, url: '/review', tag: 'review' })).toBe('/review');
     expect(noticeHref({ id: 4, url: '/upcoming', tag: null })).toBe('/upcoming');
+  });
+
+  it('opens the connection that needs a sign-in on its own row (QA 2026-12-18 B6)', () => {
+    expect(noticeHref({ id: 4, url: '/accounts', tag: 'login-3' })).toBe('/accounts#connection-3');
+    expect(noticeHref({ id: 4, url: '/accounts#connection-3', tag: 'login-3' })).toBe('/accounts#connection-3');
+    expect(noticeHref({ id: 4, url: '/accounts', tag: 'login-x' })).toBe('/accounts');
   });
 });

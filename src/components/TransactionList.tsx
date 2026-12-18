@@ -3,7 +3,8 @@
 import { Check } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { categoryLabel } from '@/lib/categories';
-import { longDate, money } from '@/lib/format';
+import { accountNameParts } from '@/lib/account-names';
+import { amountTone, longDate, shortDate, signedMoney, todayIso } from '@/lib/format';
 import type { CategoryRow, TransactionRow } from '@/server/data';
 import { BulkCategorySheet } from './BulkCategorySheet';
 import { TransactionSheet } from './TransactionSheet';
@@ -13,12 +14,15 @@ export function TransactionList({
   rows,
   categories,
   showDates = true,
+  datesInRows = false,
   highlight,
   selectable = false,
 }: {
   rows: TransactionRow[];
   categories: CategoryRow[];
   showDates?: boolean;
+  /** Each row says its day: for a list not in date order, shown without day headings. */
+  datesInRows?: boolean;
   /** Rows to mark as new, such as the ones a notification was about. */
   highlight?: ReadonlySet<number>;
   /** Shows a Select button for filing several transactions under one category at once (bug #19). */
@@ -49,11 +53,15 @@ export function TransactionList({
     return [...map.entries()];
   }, [rows]);
   const open = rows.find((r) => r.id === openId);
+  // Without day headings (an amount sort) each row says its day, with the year when it isn't this one.
+  const thisYear = todayIso().slice(0, 4);
+  const rowDate = (iso: string) => (iso.slice(0, 4) === thisYear ? shortDate(iso) : `${shortDate(iso)}, ${iso.slice(0, 4)}`);
 
   const item = (row: TransactionRow) => {
     const category = row.categoryId === null ? null : byId.get(row.categoryId);
     const isNew = highlight?.has(row.id) ?? false;
     const isPicked = selecting && picked.has(row.id);
+    const account = accountNameParts({ name: row.accountName, institutionName: row.accountInstitution ?? null, mask: row.accountMask ?? null });
     return (
       <li key={row.id} data-new={isNew || undefined}>
         <button
@@ -90,20 +98,34 @@ export function TransactionList({
               </span>
             )}
             <span className="block truncate text-sm text-muted">
+              {datesInRows && `${rowDate(row.date)} · `}
               {category ? categoryLabel(category, byId) : <span className="font-medium text-warn">Needs a category</span>}
-              {' · '}
-              {row.accountName}
               {row.recurring ? ' · Recurring' : ''}
               {row.fixedCost ? ' · Fixed cost' : ''}
               {row.pending ? ' · Pending' : ''}
               {row.excluded ? ' · Not counted' : ''}
             </span>
+            {/* The account on its own line, bank and last 4 first and kept whole so two cards named
+                "CREDIT CARD" differ ("Capital One ••1234 · CREDIT…"); only the name is shortened
+                (QA 2026-12-18 C2). With no bank to show, the name comes first and the last 4 stays. */}
+            <span className="flex min-w-0 text-xs text-muted" data-testid="row-account">
+              {account.bank ? (
+                <>
+                  <span className="shrink-0 whitespace-nowrap">{account.tail}</span>
+                  <span className="truncate">&nbsp;· {account.name}</span>
+                </>
+              ) : (
+                <>
+                  <span className="truncate">{account.name}</span>
+                  {account.tail && <span className="shrink-0 whitespace-nowrap">&nbsp;{account.tail}</span>}
+                </>
+              )}
+            </span>
           </span>
           <span
-            className={`num shrink-0 font-semibold ${row.amountCents > 0 ? 'text-pos' : ''} ${row.excluded ? 'line-through opacity-60' : ''}`}
+            className={`num shrink-0 font-semibold ${amountTone(row.amountCents)} ${row.excluded ? 'line-through opacity-60' : ''}`}
           >
-            {row.amountCents > 0 ? '+' : ''}
-            {money(row.amountCents)}
+            {signedMoney(row.amountCents)}
           </span>
         </button>
       </li>

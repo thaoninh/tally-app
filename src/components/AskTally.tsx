@@ -1,28 +1,39 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { AlertTriangle, Check, RotateCcw, Send, Sparkles, X } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, useTransition } from 'react';
 import { askTally, cancelTallyCards, confirmTallyCard, recentTallyChanges, refineTallyCard, undoTallyChange } from '@/app/actions';
 import type { IncomeFrequency } from '@/db/schema';
+import { asSentence } from '@/lib/amount-limit';
+import { canRetry } from '@/lib/assistant/retry';
 import { money } from '@/lib/format';
 import { toCents } from '@/lib/manual-entry';
 import type { Card, Choices, Proposal } from '@/server/assistant';
 import type { RecentChange } from '@/server/assistant';
+import type { AskAnswer } from '@/server/agent/ask';
+import { AiText } from './AiText';
+import { AgentPanel } from './agent/Panels';
 import { buttonClass } from './ui';
 
 const field = 'w-full rounded-xl border border-line bg-surface-2 px-3 py-2.5 text-base outline-none focus:border-accent sm:text-sm';
 
 const EXAMPLES = [
+  'What’s my net worth?',
+  'How much did I spend this month?',
   'Income of $400 on November 20',
-  'Spent $35 cash at the farmers market yesterday',
   'Put the Costco charge on Dec 2 under Groceries',
   'I cancelled Hulu',
 ];
 
-/** Opens Ask Tally: an item in the laptop sidebar, or a round button above the phone's bottom bar. */
-export function AskTallyButton({ variant }: { variant: 'sidebar' | 'floating' }) {
+/**
+ * Opens Ask Tally, always as the Sparkles icon with a label: an item in the laptop sidebar, or a tab
+ * in the phone's bottom bar (QA 2026-12-17: a round button floating over the page covered amounts,
+ * “Details” and “See all”; being part of the bar, it never sits on top of a page).
+ */
+export function AskTallyButton({ variant }: { variant: 'sidebar' | 'tab' }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -40,10 +51,13 @@ export function AskTallyButton({ variant }: { variant: 'sidebar' | 'floating' })
           type="button"
           onClick={() => setOpen(true)}
           aria-label="Ask Tally"
-          title="Ask Tally"
-          className="fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom))] right-4 z-30 grid size-14 place-items-center rounded-full bg-accent text-accent-ink shadow-lg transition hover:opacity-90 md:hidden"
+          aria-haspopup="dialog"
+          className="flex min-h-11 flex-col items-center gap-0.5 py-2 text-[10px] font-medium text-muted transition hover:text-ink sm:text-[11px]"
         >
-          <Sparkles className="size-6" aria-hidden />
+          <span className="rounded-full px-3 py-0.5">
+            <Sparkles className="size-6 text-accent" aria-hidden />
+          </span>
+          Ask
         </button>
       )}
       {open && <AskTallySheet onClose={() => setOpen(false)} />}
@@ -53,14 +67,19 @@ export function AskTallyButton({ variant }: { variant: 'sidebar' | 'floating' })
 
 export type Shown = { card: Card; state: 'open' | 'done' | 'cancelled' | 'undone'; result?: string; canUndo?: boolean };
 
+/** One thing asked in the sheet: its answer (a question) and/or its cards (a change). */
+type Turn = { key: string; question: string; answer: AskAnswer | null; cards: Shown[] };
+
 export function AskTallySheet({ onClose }: { onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [text, setText] = useState('');
-  const [cards, setCards] = useState<Shown[]>([]);
+  const [turns, setTurns] = useState<Turn[]>([]);
   const [error, setError] = useState<string | null>(null);
+  /** The words that failed, kept for Try again (QA 2026-12-18). */
+  const [failed, setFailed] = useState<string | null>(null);
   const [pending, start] = useTransition();
-  const cardsRef = useRef(cards);
-  cardsRef.current = cards;
+  const turnsRef = useRef(turns);
+  turnsRef.current = turns;
 
   useEffect(() => {
     const dialog = ref.current;
@@ -68,7 +87,7 @@ export function AskTallySheet({ onClose }: { onClose: () => void }) {
   }, []);
 
   const close = () => {
-    const open = cardsRef.current.filter((c) => c.state === 'open' && 'proposal' in c.card).map((c) => c.card.requestId);
+    const open = turnsRef.current.flatMap((t) => t.cards).filter((c) => c.state === 'open' && 'proposal' in c.card).map((c) => c.card.requestId);
     if (open.length) void cancelTallyCards(open);
     onClose();
   };
@@ -77,14 +96,20 @@ export function AskTallySheet({ onClose }: { onClose: () => void }) {
     start(async () => {
       if (!sentence.trim()) return;
       setError(null);
-      const result = await askTally(sentence);
-      if (!result.ok) return setError(result.error);
+      setFailed(null);
+      const result = await askTally(sentence).catch(offline);
+      if (!result.ok) {
+        // The words stay in the box; nothing was changed.
+        setFailed(sentence);
+        return setError(result.error);
+      }
       setText('');
-      setCards((list) => [...result.data.map((card) => ({ card, state: 'open' as const })), ...list.filter((c) => c.state !== 'cancelled')]);
+      const turn: Turn = { key: `t${Date.now()}`, question: sentence.trim(), answer: result.data.answer, cards: result.data.cards.map((card) => ({ card, state: 'open' as const })) };
+      setTurns((list) => [turn, ...list.map((t) => ({ ...t, cards: t.cards.filter((c) => c.state !== 'cancelled') }))]);
     });
 
   const update = (requestId: number, next: Partial<Shown>) =>
-    setCards((list) => list.map((c) => (c.card.requestId === requestId ? { ...c, ...next } : c)));
+    setTurns((list) => list.map((t) => ({ ...t, cards: t.cards.map((c) => (c.card.requestId === requestId ? { ...c, ...next } : c)) })));
 
   return (
     <dialog
@@ -99,14 +124,15 @@ export function AskTallySheet({ onClose }: { onClose: () => void }) {
           <Sparkles className="mt-0.5 size-5 shrink-0 text-accent" aria-hidden />
           <div className="min-w-0 flex-1">
             <h2 className="text-lg font-semibold">Ask Tally</h2>
-            <p className="text-sm text-muted">Say what to add or change. Nothing is saved until you confirm.</p>
+            <p className="text-sm text-muted">Ask about your money, or say what to add or change. Nothing is saved until you confirm.</p>
           </div>
           <button type="button" onClick={close} aria-label="Close" className="-mr-2 -mt-1 rounded-lg p-2 text-muted hover:bg-surface-2">
             <X className="size-5" />
           </button>
         </div>
-        <div className="flex-1 space-y-3 overflow-y-auto p-5">
-          {cards.length === 0 && !pending && (
+        {/* A link in an answer opens its page: close the sheet so the page shows. */}
+        <div className="flex-1 space-y-3 overflow-y-auto p-5" onClickCapture={(e) => (e.target as HTMLElement).closest('a[href]') && close()}>
+          {turns.length === 0 && !pending && (
             <div className="space-y-2">
               <p className="text-xs font-medium uppercase tracking-wide text-muted">Try</p>
               <div className="flex flex-wrap gap-2">
@@ -119,8 +145,22 @@ export function AskTallySheet({ onClose }: { onClose: () => void }) {
             </div>
           )}
           {pending && <p className="text-sm text-muted">Reading… this can take up to half a minute.</p>}
-          {cards.map((shown) => (
-            <TallyCard key={shown.card.requestId} shown={shown} onChange={(next) => update(shown.card.requestId, next)} />
+          {turns.map((turn) => (
+            <section key={turn.key} className="space-y-3" aria-label={turn.question}>
+              <p className="ml-auto w-fit max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-accent px-4 py-2 text-sm text-accent-ink">{turn.question}</p>
+              {turn.answer && (
+                <div>
+                  {turn.answer.text && <AiText text={turn.answer.text} plain className="text-[15px]" />}
+                  {turn.answer.panels.map((p, i) => (
+                    <AgentPanel key={`${p.type}${i}`} panel={p} />
+                  ))}
+                  {turn.answer.note && <p className="mt-2 text-xs text-muted">{turn.answer.note}</p>}
+                </div>
+              )}
+              {turn.cards.map((shown) => (
+                <TallyCard key={shown.card.requestId} shown={shown} onChange={(next) => update(shown.card.requestId, next)} />
+              ))}
+            </section>
           ))}
           <RecentChanges />
         </div>
@@ -132,9 +172,14 @@ export function AskTallySheet({ onClose }: { onClose: () => void }) {
           }}
         >
           {error && (
-            <p className="text-sm text-neg" role="alert">
-              {error}
-            </p>
+            <div className="flex items-start gap-2" role="alert">
+              <p className="flex-1 text-sm text-neg">{error}</p>
+              {failed && canRetry(error) && (
+                <button type="button" onClick={() => send(failed)} disabled={pending} className={`${buttonClass.secondary} min-h-11 shrink-0`}>
+                  <RotateCcw className="size-4" aria-hidden /> Try again
+                </button>
+              )}
+            </div>
           )}
           <div className="flex items-end gap-2">
             <textarea
@@ -149,8 +194,8 @@ export function AskTallySheet({ onClose }: { onClose: () => void }) {
               rows={2}
               maxLength={500}
               enterKeyHint="send"
-              placeholder="I need to enter an income of $400 for November 20"
-              aria-label="What should Tally do?"
+              placeholder="What’s my net worth? · Income of $400 on Nov 20"
+              aria-label="Ask a question or say what to change"
               className={`${field} resize-none`}
               autoFocus
             />
@@ -263,7 +308,7 @@ export function TallyCard({ shown, onChange }: { shown: Shown; onChange: (next: 
             className={buttonClass.ghost}
             onClick={() =>
               start(async () => {
-                const r = await undoTallyChange(card.requestId);
+                const r = await undoTallyChange(card.requestId).catch(offline);
                 if (!r.ok) return setError(r.error);
                 router.refresh();
                 onChange({ state: 'undone', result: r.data });
@@ -282,7 +327,7 @@ export function TallyCard({ shown, onChange }: { shown: Shown; onChange: (next: 
   const refine = (choices: Choices) =>
     start(async () => {
       setError(null);
-      const r = await refineTallyCard(card.requestId, choices);
+      const r = await refineTallyCard(card.requestId, choices).catch(offline);
       if (!r.ok) return setError(r.error);
       onChange({ card: r.data });
       if ('proposal' in r.data) setForm(formOf(r.data.proposal));
@@ -293,7 +338,7 @@ export function TallyCard({ shown, onChange }: { shown: Shown; onChange: (next: 
       setError(null);
       const choices = choicesOf(p, form, exclude);
       if (typeof choices === 'string') return setError(choices);
-      const r = await confirmTallyCard(card.requestId, choices);
+      const r = await confirmTallyCard(card.requestId, choices).catch(offline);
       if (!r.ok) return setError(r.error);
       router.refresh();
       onChange({ state: 'done', result: r.data.result, canUndo: r.data.canUndo });
@@ -342,7 +387,9 @@ export function TallyCard({ shown, onChange }: { shown: Shown; onChange: (next: 
                   name={`target-${card.requestId}`}
                   checked={checked}
                   onChange={() => {
-                    if (!p.targets!.multiple) return refine({ targets: [o.key] });
+                    // Keep a category the person already picked on the card (it's worked out again otherwise).
+                    const picked = f?.category && form.categoryId !== '' && Number(form.categoryId) !== f.category.selected ? { categoryId: Number(form.categoryId) } : {};
+                    if (!p.targets!.multiple) return refine({ targets: [o.key], ...picked });
                     setExclude((s) => {
                       const next = new Set(s);
                       if (next.has(o.key)) next.delete(o.key);
@@ -468,7 +515,7 @@ export function TallyCard({ shown, onChange }: { shown: Shown; onChange: (next: 
           ))}
         </ul>
       )}
-      {!p.ready && p.missing && <p className="mt-3 text-xs text-muted">{p.missing}.</p>}
+      {!p.ready && p.missing && <p className="mt-3 text-xs text-muted">{asSentence(p.missing)}</p>}
       {error && (
         <p className="mt-3 text-sm text-neg" role="alert">
           {error}
@@ -525,7 +572,7 @@ function RecentChanges() {
                 className={buttonClass.ghost}
                 onClick={() =>
                   start(async () => {
-                    const r = await undoTallyChange(c.id);
+                    const r = await undoTallyChange(c.id).catch(offline);
                     if (!r.ok) return setError(r.error);
                     router.refresh();
                     load();

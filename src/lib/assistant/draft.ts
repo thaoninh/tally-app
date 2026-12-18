@@ -1,3 +1,4 @@
+import { MAX_AMOUNT_CENTS } from '@/lib/amount-limit';
 import { AREAS, INCOME_FREQUENCIES, MANUAL_ACCOUNT_TYPES, type IncomeFrequency, type ManualAccountType } from '@/db/schema';
 import type { FeatureKey } from '@/lib/features';
 import { findDateText } from './dates';
@@ -102,7 +103,8 @@ export type Draft =
   | { tool: 'watchSymbol'; symbol: string }
   | { tool: 'unwatchSymbol'; symbol: string }
   | { tool: 'reportBug'; description: string }
-  | { tool: 'reply'; text: string };
+  /** Not a change. `question`: a question about their money, which Tally answers from its pages instead. */
+  | { tool: 'reply'; text: string; question?: boolean };
 
 export const HOME_VALUE_SOURCES = ['manual', 'rentcast', 'county'] as const;
 export type HomeValueSource = (typeof HOME_VALUE_SOURCES)[number];
@@ -213,6 +215,7 @@ const FIELD_ORDER = [
   'findPeriod',
   'findAccount',
   'all',
+  'question',
   'reply',
 ] as const;
 
@@ -286,6 +289,7 @@ export const AI_SCHEMA = {
           mask: { type: 'STRING', nullable: true },
           accountType: { type: 'STRING', format: 'enum', enum: [...MANUAL_ACCOUNT_TYPES], nullable: true },
           symbol: { type: 'STRING', nullable: true },
+          question: { type: 'BOOLEAN', nullable: true },
           reply: { type: 'STRING', nullable: true },
         },
         required: ['tool'],
@@ -323,7 +327,9 @@ const EXAMPLES: [string, Record<string, unknown>[]][] = [
   ['call the Chase card Alex’s Visa', [{ tool: 'editAccount', account: 'Chase card', nickname: 'Alex’s Visa' }]],
   ['watch NVDA', [{ tool: 'watchSymbol', symbol: 'NVDA' }]],
   ['report a bug: the Income tab shows the wrong total', [{ tool: 'reportBug', description: 'The Income tab shows the wrong total' }]],
-  ['what did I spend on food last month?', [{ tool: 'reply', reply: 'I can only make changes. Cash flow shows what you spent by category.' }]],
+  ['categorize the Costco charge as Groceries', [{ tool: 'setCategory', category: 'Groceries', findText: 'Costco' }]],
+  // Questions are answered by Tally itself from its pages (QA 2026-12-17): never refuse them.
+  ['what did I spend on food last month?', [{ tool: 'reply', question: true }]],
 ];
 
 export type PromptContext = {
@@ -333,6 +339,8 @@ export type PromptContext = {
   accounts: string[];
   categories: { id: number; label: string; kind: string }[];
   incomeSources: string[];
+  /** The pages that exist, from src/lib/agent/pages.ts, so a reply never names one that doesn't. */
+  pages?: string;
 };
 
 /** What Gemini is told. Only names: no balances, amounts or transaction history leave Tally. */
@@ -370,7 +378,8 @@ export function assistantPrompt(text: string, ctx: PromptContext): string {
     '- watchSymbol / unwatchSymbol: add or remove a ticker on the Home watchlist [symbol].',
     '- reportBug: report a problem with the app [description, in the user\'s words].',
     'Never delete categories, mortgages, income sources, rules, holdings or accounts: answer with reply and say where to do it instead.',
-    '- reply: anything else, or not a request to change data. Put a short, friendly answer in reply.',
+    '- reply: not a request to change data. For a question about their money (balances, net worth, spending, income, bills, investments, mortgages), set question=true and leave reply empty: Tally looks the answer up itself. For anything else, put a short, friendly answer in reply.',
+    ...(ctx.pages ? [ctx.pages] : []),
     'find* fields describe existing transactions: findText (store or description words), findAmount (dollars), findKind, findDate (one day), findPeriod (e.g. "November", "last month"), findAccount, all.',
     'Rules: amount and findAmount are positive dollars. Copy date words exactly as the user wrote them (e.g. "November 20", "yesterday", "the 1st"); never work out dates yourself.',
     'Pick categoryId only from the list below and put the same category\'s name in category; leave both out if none fits. kind is income for money in, expense for money out.',
@@ -393,15 +402,25 @@ export function assistantPrompt(text: string, ctx: PromptContext): string {
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 200) : undefined);
 const bool = (v: unknown): boolean | undefined => (typeof v === 'boolean' ? v : undefined);
 const int = (v: unknown): number | undefined => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : undefined);
-/** Dollars as Gemini writes them → positive cents. */
+/**
+ * Dollars as Gemini writes them → positive cents, up to $100,000,000 (`MAX_AMOUNT_CENTS`, the limit
+ * included). Past it the amount is left out here, so an entry's card reads it from the sentence and
+ * says the amount is too large.
+ */
 const cents = (v: unknown): number | undefined =>
-  typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 100_000_000 ? Math.round(Math.abs(v) * 100) : undefined;
+  typeof v === 'number' && Number.isFinite(v) && v > 0 && Math.round(v * 100) <= MAX_AMOUNT_CENTS ? Math.round(v * 100) : undefined;
 const kindOf = (v: unknown) => (v === 'income' || v === 'expense' ? v : undefined);
 /** A plain number in a range (a rate, a percent, an age, a count of shares). */
 const num = (v: unknown, min: number, max: number): number | undefined =>
   typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max ? v : undefined;
 const oneOf = <T extends string>(v: unknown, list: readonly T[]): T | undefined => ((list as readonly unknown[]).includes(v) ? (v as T) : undefined);
 const frequencyOf = (v: unknown) => (INCOME_FREQUENCIES as readonly unknown[]).includes(v) ? (v as IncomeFrequency) : undefined;
+
+/** What Ask Tally can change, for a sentence that isn't a request it understood. */
+export const CAN_DO =
+  'I can answer questions about your money, and add, edit or delete income and expenses you enter by hand, change categories, rules and marks, recurring income, upcoming bills, mortgages, holdings, home values, the Forecast plan, accounts and your watchlist.';
+/** A question that reached the change reader (inside the Tally agent's make_change). */
+export const QUESTION_REPLY = 'That’s a question rather than a change. Ask it on its own and Tally will look it up.';
 
 /** Drops the fields that weren't given, so a card only shows what was asked for. */
 function compact<T extends object>(o: T): T {
@@ -605,8 +624,11 @@ function draftOf(a: Record<string, unknown>): Draft | null {
       const description = typeof a.description === 'string' ? a.description.trim().slice(0, 2000) : undefined;
       return description ? { tool: 'reportBug', description } : null;
     }
-    case 'reply':
-      return { tool: 'reply', text: str(a.reply) ?? 'I can add, edit or delete income and expenses you enter by hand, change categories, rules and marks, recurring income, upcoming bills, mortgages, holdings, home values, the Forecast plan, accounts and your watchlist.' };
+    case 'reply': {
+      const question = a.question === true;
+      const text = str(a.reply) ?? (question ? QUESTION_REPLY : CAN_DO);
+      return question ? { tool: 'reply', text, question } : { tool: 'reply', text };
+    }
     default:
       return null;
   }
@@ -634,6 +656,11 @@ export function fillFromSentence(drafts: Draft[], sentence: string): Draft[] {
   }
   let changed = false;
   const filled = drafts.map((d): Draft => {
+    // "categorize the Costco charge as Groceries": the category, when Gemini left it out (QA 2026-12-17).
+    if ((d.tool === 'setCategory' || d.tool === 'addRule') && d.category === undefined && d.categoryId === undefined) {
+      const category = categoryIn(sentence);
+      if (category) return (changed = true), { ...d, category };
+    }
     // "balance is $322,000 as of Dec 1": a mortgage balance's date, when Gemini left it out.
     if (d.tool === 'editMortgage' && d.balanceCents !== undefined && d.dateText === undefined) {
       const asOf = AS_OF.exec(sentence)?.[1]?.trim();
@@ -681,6 +708,65 @@ const ACCOUNT_AFTER = new RegExp(String.raw`\b(?:to|in|into)\s+(?:my\s+|the\s+|o
 const ACCOUNT_IN = new RegExp(String.raw`\bin\s+(?:my\s+|the\s+|our\s+)?([A-Za-z][\w'’()&\- ]{1,50}?)` + ACCOUNT_END, 'i');
 
 const AS_OF = /\bas of\s+(.+?)(?=\s*(?:[,;.]|\band\b|$))/i;
+
+/** "… as Groceries", "… under Gas & car", "… to the Travel category": what follows the last "as/under/to". */
+function splitAtCategory(sentence: string): { before: string; category: string } | null {
+  const s = sentence.trim().replace(/[.!]+$/, '');
+  const all = [...s.matchAll(/\s(?:as|under|into|in|to)\s+/gi)];
+  const last = all.at(-1);
+  if (!last || last.index === undefined) return null;
+  const category = s
+    .slice(last.index + last[0].length)
+    .replace(/^(?:the|my|our)\s+/i, '')
+    .replace(/^category\s+/i, '')
+    .replace(/\s+category$/i, '')
+    .replace(/^["“']|["”']$/g, '')
+    .trim();
+  // "move it to my account", "as well", "in November": not a category.
+  if (!/^[A-Za-z][\w'’&\- ]{1,40}$/.test(category) || /^(well|it|them|that|this|one|all|account|my account)$/i.test(category)) return null;
+  if (findDateText(category.toLowerCase()) || /^(?:(?:last|this) month|january|february|march|april|may|june|july|august|september|october|november|december)$/i.test(category)) return null;
+  return { before: s.slice(0, last.index), category };
+}
+
+/** The category a filing request names at its end, or undefined. */
+export const categoryIn = (sentence: string): string | undefined => splitAtCategory(sentence)?.category;
+
+/**
+ * The built-in reader's filing request, for when Gemini isn't there: "categorize the Costco charge as
+ * Groceries", "put the Dec 2 Shell charge under Gas", "file all Uber charges in November as Travel".
+ */
+export function readCategorize(sentence: string): Extract<Draft, { tool: 'setCategory' }> | null {
+  const split = splitAtCategory(sentence);
+  const verb = split && /^(?:please\s+)?(?:re-?)?(?:categori[sz]e|file|put|move|change)\s+(.+)$/i.exec(split.before);
+  if (!split || !verb) return null;
+  let what = verb[1]!.trim();
+  const category = split.category;
+  const all = /^(?:all|every)\b/i.test(what);
+  // The date or month, when there is one ("on Dec 2", "from yesterday", "in November").
+  let periodText: string | undefined;
+  let dateText = findDateText(what.toLowerCase()) ?? undefined;
+  const month = /\b(?:in|from|during)\s+((?:last|this)\s+month|january|february|march|april|may|june|july|august|september|october|november|december)\b/i.exec(what);
+  if (month) {
+    periodText = month[1]!;
+    dateText = undefined;
+    what = what.replace(month[0], ' ');
+  }
+  if (dateText) what = what.replace(new RegExp(String.raw`\b(?:on|from)?\s*${dateText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\b`, 'i'), ' ');
+  const text = what
+    .replace(/^(?:all|every|the|my|our|that|this)\s+/i, '')
+    .replace(/\b(?:the|my|our)\b/gi, ' ')
+    .replace(/\b(?:charges?|purchases?|transactions?|payments?|expenses?|ones?)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const amountCents = findAmount(text.toLowerCase());
+  const words = text.replace(/\$\s?[\d,.]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!words && !amountCents && !dateText && !periodText) return null;
+  return compact({
+    tool: 'setCategory' as const,
+    find: compact({ text: words || undefined, amountCents, dateText, periodText, all: all || undefined }),
+    category,
+  });
+}
 
 /** The one amount in `text`, reading "$40k" and "$1.2 million"; none when there are two. */
 function bigAmount(text: string): number | undefined {
@@ -752,4 +838,28 @@ export function readEntry(sentence: string): Extract<Draft, { tool: 'addEntry' }
   if (description && (/^(the )?date\b/i.test(description) || (dateText && dateText.includes(description.toLowerCase())))) description = undefined;
   if (description) description = description.charAt(0).toUpperCase() + description.slice(1);
   return compact({ tool: 'addEntry' as const, kind, amountCents, dateText, description });
+}
+
+/** Anything but one hand entry: those deletes stay with Gemini or the page. */
+const NOT_ONE_DELETE = /,|;|\b(and|also|then|all|every|categor(?:y|ies)|rules?|accounts?|holdings?|propert(?:y|ies)|mortgages?|watch(?:list)?|bugs?|sources?|recurring|upcoming|forecast|from)\b/i;
+
+/**
+ * Reads a plain "delete the Farmers market entry" (or "remove the $35 one on Nov 2") without AI
+ * (QA 2026-12-18), so a delete still works while Gemini is busy. Ask Tally then finds the entry by
+ * its exact name and asks before anything is deleted. Anything else returns null.
+ */
+export function readDelete(sentence: string): Extract<Draft, { tool: 'deleteEntry' }> | null {
+  const verb = /^(?:please\s+)?(?:delete|remove)\s+(.+?)[.!]?$/i.exec(sentence.trim());
+  if (!verb || NOT_ONE_DELETE.test(verb[1]!)) return null;
+  let what = verb[1]!;
+  const dateText = findDateText(what.toLowerCase()) ?? undefined;
+  if (dateText) what = what.replace(new RegExp(String.raw`\b(?:on|from|for)?\s*${dateText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\b`, 'i'), ' ');
+  const amountCents = findAmount(what.toLowerCase());
+  const text = what
+    .replace(/\$\s?[\d,.]+(?:\s?(?:k|dollars|bucks)\b)?/gi, ' ')
+    .replace(/\b(?:the|my|our|that|this|one|entry|entries|transaction|charge|i added|added by hand|by hand|by me)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text && !amountCents) return null;
+  return { tool: 'deleteEntry', find: compact({ text: text || undefined, amountCents, dateText }) };
 }

@@ -15,7 +15,8 @@ export type AgentEvent =
   | { type: 'panel'; panel: Panel }
   /** Ask Tally cards to confirm a change. */
   | { type: 'cards'; cards: Card[] }
-  | { type: 'done'; via: 'gemini' | 'built-in'; messageId: number; note?: string }
+  /** `text`: the answer as saved, sent only when it differs from what streamed (a repeated sentence taken out), so the chat shows the same text as after a reload. */
+  | { type: 'done'; via: 'gemini' | 'built-in'; messageId: number; note?: string; text?: string }
   | { type: 'error'; message: string };
 
 export const encodeEvent = (event: AgentEvent): string => `${JSON.stringify(event)}\n`;

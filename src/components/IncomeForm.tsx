@@ -1,23 +1,19 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { Pencil, Plus, X } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, useTransition, type ReactNode } from 'react';
 import { addIncomeSource, editIncomeSource, removeIncomeSource, toggleAllIncome, toggleIncomeSource } from '@/app/actions';
 import type { IncomeFrequency } from '@/db/schema';
 import { FREQUENCY_LABELS } from '@/lib/income';
+import { endDateStep, readIncomeForm } from '@/lib/income-form';
+import { runAllSwitch, type AllSwitchPlan } from '@/lib/income-switch';
 import type { IncomeSourceRow } from '@/server/income';
+import { useAction, useConfirm, useToast } from './Feedback';
 import { buttonClass } from './ui';
 
 const field = 'w-full rounded-xl border border-line bg-surface-2 px-3 py-2.5 text-base outline-none focus:border-accent sm:text-sm';
-
-/** "4,250.00" or "$4250" → 425000 cents; null when it isn't a number. */
-function toCents(text: string): number | null {
-  const clean = text.replace(/[$,\s]/g, '');
-  if (!clean) return null;
-  const n = Number(clean);
-  return Number.isFinite(n) ? Math.round(n * 100) : null;
-}
 
 function Labeled({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   return (
@@ -29,6 +25,8 @@ function Labeled({ label, hint, children }: { label: string; hint?: string; chil
   );
 }
 
+const OFFLINE = 'That didn’t work: Tally couldn’t reach the server. Check your connection and try again.';
+
 export type IncomeCategoryOption = { id: number; label: string };
 
 /** On/off switch for one income source. */
@@ -36,6 +34,7 @@ export function IncomeSwitch({ source }: { source: IncomeSourceRow }) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [on, setOn] = useState(source.enabled);
+  const toast = useToast();
   return (
     <button
       type="button"
@@ -47,8 +46,11 @@ export function IncomeSwitch({ source }: { source: IncomeSourceRow }) {
         start(async () => {
           const next = !on;
           setOn(next);
-          const result = await toggleIncomeSource(source.id, next);
-          if (!result.ok) setOn(!next);
+          const result = await toggleIncomeSource(source.id, next).catch(offline);
+          if (!result.ok) {
+            setOn(!next);
+            toast.error(result.error);
+          }
           router.refresh();
         })
       }
@@ -59,35 +61,58 @@ export function IncomeSwitch({ source }: { source: IncomeSourceRow }) {
   );
 }
 
-/** Turns every source on or off. */
-export function IncomeAllSwitch({ anyOn }: { anyOn: boolean }) {
+/**
+ * Turns every source on or off, after asking: it used to switch every paycheck off on one tap, then
+ * sat faded while the page reloaded, so it looked like nothing happened (QA 2026-12-18).
+ */
+export function IncomeAllSwitch({ plan }: { plan: AllSwitchPlan }) {
   const router = useRouter();
   const [pending, start] = useTransition();
+  const act = useAction();
+  const confirm = useConfirm();
   return (
     <button
       type="button"
       className={buttonClass.secondary}
       disabled={pending}
+      aria-busy={pending}
       onClick={() =>
-        start(async () => {
-          await toggleAllIncome(!anyOn);
-          router.refresh();
-        })
+        void runAllSwitch(plan, confirm, async (enabled) =>
+          start(async () => {
+            await act(() => toggleAllIncome(enabled), { success: 'Saved' });
+            // Also after a failure: the change may have been saved before the connection dropped.
+            router.refresh();
+          }),
+        )
       }
     >
-      {anyOn ? 'Turn all off' : 'Turn all on'}
+      {pending ? 'Saving…' : plan.label}
     </button>
   );
 }
 
-/** Change just the end date, right from the list. */
+/**
+ * Change just the end date, right from the list. Saves a whole date as soon as it's picked; a date
+ * typed halfway waits, and leaving the box empty means Never expires (`endDateStep`).
+ */
 export function EndDateEditor({ source }: { source: IncomeSourceRow }) {
   const router = useRouter();
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
-  const save = (endDate: string | null) =>
+  const [draft, setDraft] = useState(source.endDate ?? '');
+  const sent = useRef<string | null | undefined>(undefined);
+  // A new saved end date (this box's save, or a change from the Edit sheet) replaces what's typed.
+  const [shown, setShown] = useState(source.endDate);
+  if (shown !== source.endDate) {
+    setShown(source.endDate);
+    setDraft(source.endDate ?? '');
+    setError(null);
+  }
+  const save = (endDate: string | null) => {
+    if (sent.current === endDate) return;
+    sent.current = endDate;
+    setError(null);
     start(async () => {
-      setError(null);
       const result = await editIncomeSource(source.id, {
         name: source.name,
         amountCents: source.amountCents,
@@ -95,24 +120,45 @@ export function EndDateEditor({ source }: { source: IncomeSourceRow }) {
         startDate: source.startDate,
         endDate,
         categoryId: source.categoryId,
-      });
+      }).catch(offline);
+      sent.current = undefined;
       if (!result.ok) setError(result.error);
       router.refresh();
     });
+  };
+  const step = (value: string, done: boolean) => {
+    const next = endDateStep(value, source.endDate, source.startDate, done);
+    if (next.kind === 'save') save(next.endDate);
+    else if (next.kind === 'error') setError(next.error);
+    else if (next.kind === 'none') setError(null);
+  };
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm">
       <span className="text-muted">Ends</span>
       <input
         type="date"
         aria-label={`End date for ${source.name}`}
-        value={source.endDate ?? ''}
+        aria-invalid={error ? true : undefined}
+        value={draft}
         min={source.startDate}
-        disabled={pending}
-        onChange={(e) => save(e.target.value || null)}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          setError(null);
+          step(e.target.value, false);
+        }}
+        onBlur={(e) => step(e.target.value, true)}
         className="rounded-lg border border-line bg-surface-2 px-2 py-1 text-sm outline-none focus:border-accent"
       />
       {source.endDate ? (
-        <button type="button" className="text-xs font-medium text-accent" disabled={pending} onClick={() => save(null)}>
+        <button
+          type="button"
+          className="min-h-11 text-xs font-medium text-accent"
+          disabled={pending}
+          onClick={() => {
+            setDraft('');
+            save(null);
+          }}
+        >
           Never expire
         </button>
       ) : (
@@ -179,6 +225,8 @@ function IncomeDialog({
   const [expires, setExpires] = useState(Boolean(source?.endDate));
   const [endDate, setEndDate] = useState(source?.endDate ?? '');
   const [categoryId, setCategoryId] = useState(String(source?.categoryId ?? defaultCategoryId ?? ''));
+  const confirm = useConfirm();
+  const toast = useToast();
 
   useEffect(() => {
     const dialog = ref.current;
@@ -188,31 +236,31 @@ function IncomeDialog({
   const save = () =>
     start(async () => {
       setError(null);
-      const amountCents = toCents(amount);
-      if (!name.trim()) return setError('Give it a name, such as My paycheck');
-      if (amountCents === null || amountCents <= 0) return setError('Enter the amount of each deposit');
-      if (expires && !endDate) return setError('Pick the end date, or choose Never expires');
-      const input = {
-        name,
-        amountCents,
-        frequency,
-        startDate,
-        endDate: expires ? endDate : null,
-        categoryId: categoryId ? Number(categoryId) : null,
-      };
+      const form = readIncomeForm({ name, amount, frequency, startDate, expires, endDate, categoryId });
+      if (!form.ok) return setError(form.error);
+      const { input } = form;
       const result = source ? await editIncomeSource(source.id, input) : await addIncomeSource(input);
       if (!result.ok) return setError(result.error);
       router.refresh();
       onClose();
     });
 
-  const remove = () => {
-    if (!source || !window.confirm(`Remove ${source.name}? Its deposits stop counting in Cash flow. Your transactions are not affected.`)) return;
+  const remove = async () => {
+    if (!source) return;
+    const ok = await confirm({
+      title: `Remove ${source.name}?`,
+      body: 'Its deposits stop counting in Cash flow. Your transactions are not affected.',
+      confirmLabel: 'Remove',
+      danger: true,
+    });
+    if (!ok) return;
     start(async () => {
-      const result = await removeIncomeSource(source.id);
+      // The error goes in the sheet: a toast would sit under this modal sheet's backdrop.
+      const result = await removeIncomeSource(source.id).catch(() => ({ ok: false as const, error: OFFLINE }));
       if (!result.ok) return setError(result.error);
       router.refresh();
       onClose();
+      toast.success(`${source.name} removed`);
     });
   };
 
@@ -224,7 +272,10 @@ function IncomeDialog({
       aria-label={source ? `Edit ${source.name}` : 'Add income'}
       className="sheet m-0 mt-auto max-h-[92dvh] w-full max-w-none overflow-hidden rounded-t-3xl bg-surface p-0 text-ink sm:m-auto sm:max-w-lg sm:rounded-3xl"
     >
+      {/* noValidate: the browser's own date check (the end date's min) blocked Save even with
+          "Never expires" picked; readIncomeForm checks the dates instead. */}
       <form
+        noValidate
         className="flex max-h-[92dvh] flex-col"
         onSubmit={(e) => {
           e.preventDefault();

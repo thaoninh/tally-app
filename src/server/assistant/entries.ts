@@ -1,5 +1,6 @@
 import { and, eq, gte, lte } from 'drizzle-orm';
 import { transactions } from '@/db/schema';
+import { AMOUNT_TOO_BIG, amountTooBig } from '@/lib/amount-limit';
 import { addDays, parseDate } from '@/lib/assistant/dates';
 import type { Draft, EntryChanges } from '@/lib/assistant/draft';
 import { bestMatches } from '@/lib/assistant/match';
@@ -11,7 +12,7 @@ import {
   categoriesOf,
   categoryGroups,
   categoryName,
-  chooseTargets,
+  chooseOne,
   describeFind,
   entryAccountsOf,
   findTransactions,
@@ -19,6 +20,7 @@ import {
   pickEntryAccount,
   resolveCategory,
   signedMoney,
+  NOT_EXACT,
   targetsBlock,
 } from './shared';
 import { notReady, type Choices, type Ctx, type Line, type Proposal, type Tool } from './types';
@@ -94,7 +96,7 @@ export const addEntry: Tool<AddDraft, ManualEntryInput> = {
       danger: false,
       ready: true,
     };
-    const missing = !kind ? 'Pick money in or money out' : !amountCents ? 'Enter the amount' : !date ? 'Pick the date' : account.id === null ? 'Pick the account' : null;
+    const missing = !kind ? 'Pick money in or money out' : !amountCents ? 'Enter the amount' : amountTooBig(amountCents) ? AMOUNT_TOO_BIG : !date ? 'Pick the date' : account.id === null ? 'Pick the account' : null;
     if (missing) return { proposal: { ...proposal, ...notReady(missing) } };
     return {
       proposal,
@@ -136,13 +138,39 @@ const entryOf = (r: { amountCents: number; date: string; merchant: string | null
   notes: r.notes,
 });
 
-async function findEntry(ctx: Ctx, find: Extract<Draft, { tool: 'editEntry' }>['find'], ch: Choices) {
-  const { rows, vague } = await findTransactions(ctx, find, { manualOnly: true });
-  const { chosen, ask } = chooseTargets(rows, ch, false);
-  return { rows, vague, chosen: chosen[0], ask };
+type EntryFind = Extract<Draft, { tool: 'editEntry' }>['find'];
+
+/**
+ * The hand entry a sentence names (QA 2026-12-18): the one with exactly that name (and date, when
+ * given) is chosen; several exact ones are the only ones offered; with none exact, close ones are
+ * offered labelled “Not an exact match”, never chosen on their own.
+ */
+async function findEntry(ctx: Ctx, find: EntryFind, ch: Choices) {
+  const found = await findTransactions(ctx, find, { manualOnly: true });
+  return { ...found, ...chooseOne(found, ch, true) };
 }
 
-const notFoundEntry = (find: Extract<Draft, { tool: 'editEntry' }>['find'], vague: boolean) => ({
+/** Says plainly that nothing was named exactly so, before offering the close ones. */
+const looseNote = (find: EntryFind) =>
+  `${find.text ? `I couldn't find an entry called “${find.text}”` : `Nothing matches ${describeFind(find)} exactly`}. These are close, but not an exact match: pick one only if it’s the one you meant.`;
+
+/** The card while an entry still has to be picked, or null once one is. */
+function pickEntryFirst(e: Awaited<ReturnType<typeof findEntry>>, find: EntryFind, base: Proposal): { proposal: Proposal } | null {
+  if (e.chosen) return null;
+  return {
+    proposal: { ...base, targets: targetsBlock(e.offered, [], false, e.loose), warnings: e.loose ? [looseNote(find)] : [], ...notReady('Pick which entry') },
+  };
+}
+
+/** The other rows offered, with the picked one ticked; a loose pick stays labelled as one. */
+function pickedEntry(e: Awaited<ReturnType<typeof findEntry>>, find: EntryFind, chosen: NonNullable<Awaited<ReturnType<typeof findEntry>>['chosen']>) {
+  return {
+    targets: e.offered.length > 1 ? targetsBlock(e.offered, [chosen], false, e.loose) : undefined,
+    warnings: e.loose ? [`${NOT_EXACT} for ${find.text ? `“${find.text}”` : describeFind(find)}: check it’s the one you meant.`] : [],
+  };
+}
+
+const notFoundEntry = (find: EntryFind, vague: boolean) => ({
   reply: {
     text: vague
       ? 'Say which entry, for example “the $400 income on Nov 20”.'
@@ -157,19 +185,23 @@ type EditArgs = { id: number; before: Snapshot; after: Snapshot };
 
 export const editEntry: Tool<EditDraft, EditArgs> = {
   async resolve(ctx, d, ch) {
-    const { rows, vague, chosen, ask } = await findEntry(ctx, d.find, ch);
-    if (!rows.length) return notFoundEntry(d.find, vague);
+    const e = await findEntry(ctx, d.find, ch);
+    if (!e.rows.length) return notFoundEntry(d.find, e.vague);
     const base: Proposal = { title: 'Edit an entry you added', lines: [], warnings: [], confirmLabel: 'Save change', danger: false, ready: true };
-    if (ask || !chosen) return { proposal: { ...base, targets: targetsBlock(rows, [], false), ...notReady('Pick which entry') } };
+    const first = pickEntryFirst(e, d.find, base);
+    if (first || !e.chosen) return first!;
+    const chosen = e.chosen;
+    const picked = pickedEntry(e, d.find, chosen);
     const before = entryOf(chosen);
     const { after, lines, warnings } = await applyChanges(ctx, before, d.changes);
     if (!lines.length) return { reply: { text: 'What should change? For example “change it to $450” or “move it to Cash”.' } };
     const proposal: Proposal = {
       ...base,
       lines: [{ label: 'Entry', value: `${before.description} · ${longDate(before.date)} · ${signedMoney(before.kind === 'income' ? before.amountCents : -before.amountCents)}` }, ...lines],
-      targets: rows.length > 1 ? targetsBlock(rows, [chosen], false) : undefined,
-      warnings,
+      targets: picked.targets,
+      warnings: [...picked.warnings, ...warnings],
     };
+    if (amountTooBig(after.amountCents)) return { proposal: { ...proposal, ...notReady(AMOUNT_TOO_BIG) } };
     return { proposal, args: { id: chosen.id, before, after } };
   },
   async apply(ctx, args) {
@@ -236,10 +268,13 @@ type Row = typeof transactions.$inferSelect;
 
 export const deleteEntry: Tool<DeleteDraft, { id: number }> = {
   async resolve(ctx, d, ch) {
-    const { rows, vague, chosen, ask } = await findEntry(ctx, d.find, ch);
-    if (!rows.length) return notFoundEntry(d.find, vague);
+    const e = await findEntry(ctx, d.find, ch);
+    if (!e.rows.length) return notFoundEntry(d.find, e.vague);
     const base: Proposal = { title: 'Delete an entry you added', lines: [], warnings: [], confirmLabel: 'Delete', danger: true, ready: true };
-    if (ask || !chosen) return { proposal: { ...base, targets: targetsBlock(rows, [], false), ...notReady('Pick which entry') } };
+    const first = pickEntryFirst(e, d.find, base);
+    if (first || !e.chosen) return first!;
+    const chosen = e.chosen;
+    const picked = pickedEntry(e, d.find, chosen);
     const proposal: Proposal = {
       ...base,
       lines: [
@@ -248,8 +283,8 @@ export const deleteEntry: Tool<DeleteDraft, { id: number }> = {
         { label: 'Amount', value: signedMoney(chosen.amountCents), tone: chosen.amountCents > 0 ? 'pos' : undefined },
         { label: 'Account', value: chosen.accountName },
       ],
-      targets: rows.length > 1 ? targetsBlock(rows, [chosen], false) : undefined,
-      warnings: chosen.split ? ['It’s split by a receipt; the receipt stays but loses its link.'] : [],
+      targets: picked.targets,
+      warnings: [...picked.warnings, ...(chosen.split ? ['It’s split by a receipt; the receipt stays but loses its link.'] : [])],
     };
     return { proposal, args: { id: chosen.id } };
   },

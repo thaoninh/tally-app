@@ -1,15 +1,14 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { Trash2 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import {
   addCategory,
-  addRule,
   editCategory,
   removeCategory,
   addProperty,
-  removeRule,
   savePhoneNumber,
 } from '@/app/actions';
 import { AREAS, type Area, type CategoryKind } from '@/db/schema';
@@ -17,7 +16,8 @@ import { AREA_LABELS } from '@/lib/format';
 import { authClient } from '@/lib/auth-client';
 import { categoryLabel } from '@/lib/categories';
 import { formatPhone } from '@/lib/phone';
-import type { CategoryRow, RuleRow } from '@/server/data';
+import type { CategoryRow } from '@/server/data';
+import { useAction, useConfirm, useToast } from './Feedback';
 import { buttonClass } from './ui';
 
 const input = 'rounded-xl border border-line bg-surface-2 px-3 py-2 text-base outline-none focus:border-accent sm:text-sm';
@@ -33,12 +33,29 @@ export function CategoryEditor({
 }) {
   const router = useRouter();
   const [pending, start] = useTransition();
+  const confirm = useConfirm();
+  const act = useAction();
+  const toast = useToast();
+  // Edits save when you leave the box (or pick an area) and say "Saved", like every Settings choice.
   const save = (patch: Parameters<typeof editCategory>[1]) =>
     start(async () => {
-      const result = await editCategory(category.id, patch);
-      if (!result.ok) window.alert(result.error);
+      await act(() => editCategory(category.id, patch), { success: `Saved ${patch.name?.trim() || category.name}` });
+      // Refresh either way: on failure it puts the saved name back in the box.
       router.refresh();
     });
+  const remove = async () => {
+    const ok = await confirm({
+      title: `Delete ${category.name}?`,
+      body: deleteWarning ?? 'Its transactions go back to Review.',
+      confirmLabel: 'Delete',
+      danger: true,
+    });
+    if (!ok) return;
+    start(async () => {
+      const done = await act(() => removeCategory(category.id), { success: `${category.name} deleted` });
+      if (done.ok) router.refresh();
+    });
+  };
   return (
     <li className="flex items-center gap-2 py-2">
       <input
@@ -70,14 +87,12 @@ export function CategoryEditor({
       <button
         type="button"
         aria-label={`Delete ${category.name}`}
+        title={`Delete ${category.name}`}
         disabled={pending}
-        className="rounded-lg p-2 text-muted hover:bg-surface-2 hover:text-neg"
-        onClick={() => {
-          if (window.confirm(deleteWarning ?? `Delete ${category.name}? Its transactions go back to Review.`))
-            start(async () => { await removeCategory(category.id); router.refresh(); });
-        }}
+        className="inline-flex size-11 shrink-0 items-center justify-center rounded-xl text-muted hover:bg-surface-2 hover:text-neg disabled:opacity-50"
+        onClick={remove}
       >
-        <Trash2 className="size-4" />
+        <Trash2 className="size-4" aria-hidden />
       </button>
     </li>
   );
@@ -91,14 +106,16 @@ export function AddCategoryForm() {
   const [area, setArea] = useState<Area>('personal');
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
+  const toast = useToast();
   return (
     <form
       className="flex flex-wrap items-end gap-2"
       onSubmit={(e) => {
         e.preventDefault();
         start(async () => {
-          const result = await addCategory({ name, emoji, kind, area });
+          const result = await addCategory({ name, emoji, kind, area }).catch(offline);
           if (!result.ok) return setError(result.error);
+          toast.success(`Added ${name.trim()}`);
           setName('');
           setEmoji('');
           setError(null);
@@ -126,64 +143,8 @@ export function AddCategoryForm() {
   );
 }
 
-export function RuleList({ rules, categories }: { rules: RuleRow[]; categories: CategoryRow[] }) {
-  const router = useRouter();
-  const [match, setMatch] = useState('');
-  const [categoryId, setCategoryId] = useState<number>(categories.find((c) => c.kind !== 'group')?.id ?? 0);
-  const [note, setNote] = useState<string | null>(null);
-  const [pending, start] = useTransition();
-  return (
-    <div>
-      <form
-        className="mb-3 flex flex-wrap gap-2"
-        onSubmit={(e) => {
-          e.preventDefault();
-          start(async () => {
-            const result = await addRule(match, categoryId);
-            if (!result.ok) return setNote(result.error);
-            setNote(`Saved. ${result.data} existing transaction${result.data === 1 ? '' : 's'} updated.`);
-            setMatch('');
-            router.refresh();
-          });
-        }}
-      >
-        <input value={match} onChange={(e) => setMatch(e.target.value)} placeholder="When it contains… e.g. Zelle from Jane" aria-label="Text to match" className={`${input} min-w-48 flex-1`} />
-        <select value={categoryId} onChange={(e) => setCategoryId(Number(e.target.value))} aria-label="Category" className={input}>
-          {categories
-            .filter((c) => c.kind !== 'group')
-            .map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.emoji} {categoryLabel(c, new Map(categories.map((x) => [x.id, x])))}
-              </option>
-            ))}
-        </select>
-        <button className={buttonClass.primary} disabled={pending || match.trim().length < 2}>Add rule</button>
-      </form>
-      {note && <p className="mb-2 text-sm text-accent">{note}</p>}
-      {rules.length === 0 ? (
-        <p className="text-sm text-muted">No rules yet. They are created when you tick “Always use this” while picking a category.</p>
-      ) : (
-        <ul className="divide-y divide-line">
-          {rules.map((r) => (
-            <li key={r.id} className="flex items-center gap-2 py-2 text-sm">
-              <span className="min-w-0 flex-1 truncate">
-                “{r.match}”{r.accountName ? ` on ${r.accountName}` : ''} → {r.emoji} {r.categoryName}
-              </span>
-              <button
-                type="button"
-                aria-label={`Delete rule ${r.match}`}
-                className="rounded-lg p-2 text-muted hover:bg-surface-2 hover:text-neg"
-                onClick={() => start(async () => { await removeRule(r.id); router.refresh(); })}
-              >
-                <Trash2 className="size-4" />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
+// Settings → Rules lives in its own file (search, edit, confirmed delete: QA 2026-12-17 #16).
+export { RuleList } from './RuleList';
 
 export function SignOutButton() {
   return (
@@ -205,12 +166,14 @@ export function PhoneNumberForm({ saved }: { saved: string | null }) {
   const [value, setValue] = useState(saved ? formatPhone(saved) : '');
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null);
   const [pending, start] = useTransition();
+  const toast = useToast();
   const save = (input: string) =>
     start(async () => {
-      const result = await savePhoneNumber(input);
+      const result = await savePhoneNumber(input).catch(offline);
       if (!result.ok) return setNote({ text: result.error, error: true });
       setValue(result.data ? formatPhone(result.data) : '');
-      setNote({ text: result.data ? 'Saved.' : 'Removed.', error: false });
+      setNote(null);
+      toast.success(result.data ? 'Saved your phone number' : 'Removed your phone number');
       router.refresh();
     });
   return (
@@ -254,12 +217,13 @@ export function PropertySettings({ properties }: { properties: { property: Categ
   const [newProperty, setNewProperty] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
+  const toast = useToast();
   return (
     <div className="space-y-5">
       {properties.map(({ property, types }) => (
         <div key={property.id} className="rounded-xl border border-line p-3">
           <ul>
-            <CategoryEditor category={property} deleteWarning={`Delete ${property.name} and all its types? Their transactions go back to Review.`} />
+            <CategoryEditor category={property} deleteWarning={`${property.name} and all its types are deleted. Their transactions go back to Review.`} />
           </ul>
           <ul className="ml-1 divide-y divide-line border-l border-line pl-2 sm:ml-4 sm:pl-3">
             {types.map((t) => (
@@ -274,8 +238,9 @@ export function PropertySettings({ properties }: { properties: { property: Categ
         onSubmit={(e) => {
           e.preventDefault();
           start(async () => {
-            const result = await addProperty(newProperty);
+            const result = await addProperty(newProperty).catch(offline);
             if (!result.ok) return setError(result.error);
+            toast.success(`Added ${newProperty.trim()}`);
             setNewProperty('');
             setError(null);
             router.refresh();
@@ -302,14 +267,16 @@ function AddTypeForm({ parentId, propertyName }: { parentId: number; propertyNam
   const [kind, setKind] = useState<'income' | 'expense'>('expense');
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
+  const toast = useToast();
   return (
     <form
       className="mt-2 flex flex-wrap gap-2 sm:pl-4"
       onSubmit={(e) => {
         e.preventDefault();
         start(async () => {
-          const result = await addCategory({ name, kind, area: 'rental', parentId });
+          const result = await addCategory({ name, kind, area: 'rental', parentId }).catch(offline);
           if (!result.ok) return setError(result.error);
+          toast.success(`Added ${name.trim()} to ${propertyName}`);
           setName('');
           setError(null);
           router.refresh();

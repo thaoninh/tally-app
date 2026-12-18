@@ -4,8 +4,10 @@ import type { Db } from '@/db';
 import { accountLabel, accounts, categories, notifications, pushSubscriptions, user, userSettings } from '@/db/schema';
 import { money, shortDate, todayIso } from '@/lib/format';
 import { transactionsLink } from '@/lib/notice-link';
+import { connectionHref } from '@/lib/attention';
 import type { Prediction } from '@/lib/predictions';
 import { upcomingPredictions } from './predictions';
+import { upcomingTotals } from '@/lib/upcoming';
 import { LOOK_DAYS, lookForCharges } from './receipts';
 import type { PlaidPort } from './plaid';
 import { syncAll, type NewTransaction, type SyncResult } from './sync';
@@ -160,7 +162,7 @@ export function noticesFor(
       notices.push({
         title: `${r.institution} needs you to sign in`,
         body: 'Open Accounts and tap Reconnect so Tally keeps getting new transactions.',
-        url: '/accounts',
+        url: connectionHref(r.itemId),
         tag: `login-${r.itemId}`,
       });
     }
@@ -205,9 +207,8 @@ export async function notifyAfterSync(db: Db, results: SyncResult[], send: Sende
 /** Sunday's notice: what Tally expects in the coming week. */
 export function weekAheadNotice(predictions: Prediction[], today: string): Notice | null {
   if (predictions.length === 0) return null;
-  const out = predictions.filter((p) => p.amountCents < 0).reduce((sum, p) => sum + p.amountCents, 0);
-  const inn = predictions.filter((p) => p.amountCents > 0).reduce((sum, p) => sum + p.amountCents, 0);
-  const totals = [out < 0 ? `${money(-out)} out` : null, inn > 0 ? `${money(inn)} in` : null].filter(Boolean).join(', ');
+  const { outCents, inCents } = upcomingTotals(predictions);
+  const totals = [outCents > 0 ? `${money(outCents)} out` : null, inCents > 0 ? `${money(inCents)} in` : null].filter(Boolean).join(', ');
   const list = predictions
     .slice(0, 4)
     .map((p) => `${shortDate(p.date)} ${p.label} ${p.approximate ? '~' : ''}${money(Math.abs(p.amountCents))}`)

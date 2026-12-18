@@ -2,7 +2,9 @@ import { and, countDistinct, desc, eq, gt, inArray } from 'drizzle-orm';
 import type { Db } from '@/db';
 import { assistantRequests } from '@/db/schema';
 import { todayIso } from '@/lib/format';
-import { assistantPrompt, AI_SCHEMA, draftsFromAi, draftShape, fillFromSentence, readEntry, readsAsOneEntry, TOOL_FEATURE, type Draft, type ToolName } from '@/lib/assistant/draft';
+import { pagesForPrompt } from '@/lib/agent/pages';
+import { nothingChanged } from '@/lib/assistant/retry';
+import { assistantPrompt, AI_SCHEMA, draftsFromAi, draftShape, fillFromSentence, readCategorize, readDelete, readEntry, readsAsOneEntry, TOOL_FEATURE, type Draft, type ToolName } from '@/lib/assistant/draft';
 import { FEATURES, type FeatureKey } from '@/lib/features';
 import { AiFailure } from '../ai';
 import { getFeatures } from '../mutations';
@@ -62,8 +64,9 @@ const TOOLS = ({
   reportBug,
 } satisfies Record<Exclude<ToolName, 'reply'>, unknown>) as unknown as Record<Exclude<ToolName, 'reply'>, AnyTool>;
 
-const BUILT_IN_HELP =
-  'Without Gemini I can only add one-time income or spending, like “income of $400 on Nov 20” or “spent $35 at the farmers market yesterday”.';
+/** Said when the built-in reader can't make a card. Questions never get here: they're answered (askAnything). */
+export const BUILT_IN_HELP =
+  'Without Gemini I can add one-time income or spending (“income of $400 on Nov 20”, “spent $35 at the farmers market yesterday”), file a charge under a category (“categorize the Costco charge as Groceries”) and delete an entry you added (“delete the Farmers market entry”). For other changes, use the page’s own form. You can also ask me questions, like “What’s my net worth?”';
 
 /** Ask Tally runs on its own or inside the Tally agent's chat (bug #35), so either feature lets it work. */
 async function requireFeature(db: Db, userId: string) {
@@ -91,8 +94,11 @@ export async function sentencesInLastDay(db: Db, userId: string, now = new Date(
   return row?.n ?? 0;
 }
 
-/** The built-in reader's entry, only for a sentence that is clearly one plain income or expense. */
-const builtInEntry = (text: string) => (readsAsOneEntry(text) ? readEntry(text) : null);
+/**
+ * The built-in reader's card, for when Gemini isn't there: one plain income or expense, filing a
+ * charge under a category, or deleting one entry added by hand. Null for anything else.
+ */
+const builtInEntry = (text: string): Draft | null => readDelete(text) ?? (readsAsOneEntry(text) ? readEntry(text) : null) ?? readCategorize(text);
 
 async function understand(ctx: Ctx, text: string, reader: Reader, now: Date): Promise<{ drafts: Draft[]; via: 'gemini' | 'built-in' }> {
   const builtIn = (): Draft[] => {
@@ -112,6 +118,7 @@ async function understand(ctx: Ctx, text: string, reader: Reader, now: Date): Pr
     accounts: accounts.map(accountText),
     categories: categories.map((c) => ({ id: c.id, label: c.label, kind: c.kind })),
     incomeSources: sources.map((s) => s.name),
+    pages: pagesForPrompt(await getFeatures(ctx.db, ctx.userId)),
   });
   try {
     const answered = draftsFromAi(await reader(prompt, AI_SCHEMA));
@@ -123,7 +130,9 @@ async function understand(ctx: Ctx, text: string, reader: Reader, now: Date): Pr
     // Gemini down or slow: the common case still works without it.
     const entry = builtInEntry(text);
     if (entry) return { drafts: [entry], via: 'built-in' };
-    throw error instanceof AiFailure ? error : new AiFailure('Could not reach Gemini. Try again in a moment.');
+    // Anything else fails honestly, so it can be sent again; nothing is guessed (QA 2026-12-18).
+    const failure = error instanceof AiFailure ? error : new AiFailure('Could not reach Gemini. Try again in a moment.', 'offline');
+    throw new AiFailure(nothingChanged(failure.kind, failure.message), failure.kind);
   }
 }
 
@@ -138,13 +147,27 @@ async function cardFor(ctx: Ctx, requestId: number, draft: Draft, choices: Choic
   return { card: { requestId, tool: draft.tool, proposal: resolved.proposal }, resolved };
 }
 
-/** A sentence → cards to confirm. Saves one row per card; changes nothing else. */
-export async function askTally(db: Db, userId: string, text: string, reader: Reader, today = todayIso(), now = new Date()): Promise<Card[]> {
+/** What a sentence asks for, read by Gemini or the built-in reader. Changes nothing and saves nothing. */
+export async function readRequest(db: Db, userId: string, text: string, reader: Reader, today = todayIso(), now = new Date()) {
   await requireFeature(db, userId);
   const sentence = text.trim().slice(0, MAX_TEXT);
-  if (!sentence) throw new Error('Type what to change, for example “income of $400 on Nov 20”.');
+  if (!sentence) throw new Error('Type a question or what to change, for example “income of $400 on Nov 20”.');
+  const { drafts, via } = await understand(context(db, userId, today), sentence, reader, now);
+  return { sentence, drafts, via };
+}
+
+/** Gemini read the sentence as a question about their money, not a change (it's answered instead). */
+export const isQuestion = (drafts: Draft[]) => drafts.length > 0 && drafts.every((d) => d.tool === 'reply' && d.question);
+
+/** A sentence → cards to confirm. Saves one row per card; changes nothing else. */
+export async function askTally(db: Db, userId: string, text: string, reader: Reader, today = todayIso(), now = new Date()): Promise<Card[]> {
+  const { sentence, drafts, via } = await readRequest(db, userId, text, reader, today, now);
+  return cardsFor(db, userId, sentence, drafts, via, today);
+}
+
+/** The cards for what was read. Saves one row per card; changes nothing else. */
+export async function cardsFor(db: Db, userId: string, sentence: string, drafts: Draft[], via: 'gemini' | 'built-in', today = todayIso()): Promise<Card[]> {
   const ctx = context(db, userId, today);
-  const { drafts, via } = await understand(ctx, sentence, reader, now);
   const rows = await db
     .insert(assistantRequests)
     .values(drafts.map((d) => ({ userId, text: sentence, via, tool: d.tool, draft: d, status: d.tool === 'reply' ? ('reply' as const) : ('proposed' as const) })))
@@ -156,6 +179,14 @@ export async function askTally(db: Db, userId: string, text: string, reader: Rea
     cards.push(card);
   }
   return cards;
+}
+
+/**
+ * Keeps a question Ask Tally answered, so a Gemini answer counts toward the daily limit like a change
+ * does. Nothing to confirm: its status is 'reply'.
+ */
+export async function recordQuestion(db: Db, userId: string, sentence: string, via: 'gemini' | 'built-in', answer: string) {
+  await db.insert(assistantRequests).values({ userId, text: sentence.slice(0, MAX_TEXT), via, tool: 'reply', draft: { tool: 'reply', text: answer.slice(0, 2000), question: true }, status: 'reply' });
 }
 
 async function ownRequest(db: Db, userId: string, requestId: number) {

@@ -1,5 +1,6 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { Camera, Plus, Trash2 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -108,7 +109,7 @@ export function ReceiptScanner({
   const lookForMatches = (input: { totalCents: number; date: string | null; merchant: string | null }) => {
     if (input.totalCents <= 0) return setMatches([]);
     startSearch(async () => {
-      const result = await findReceiptMatches(input);
+      const result = await findReceiptMatches(input).catch(offline);
       if (!result.ok) return setError(result.error);
       setMatches(result.data);
       if (!preset) setChosen(result.data[0] && result.data[0].score >= 2.5 ? result.data[0].id : null);
@@ -137,7 +138,7 @@ export function ReceiptScanner({
         if (!isPdf && !geminiReady) {
           setStatus('Reading the receipt…');
           const text = await readInBrowser(file, (pct) => setStatus(`Reading the receipt… ${pct}%`));
-          const result = await readReceiptText(text);
+          const result = await readReceiptText(text).catch(offline);
           if (!result.ok) throw new Error(result.error);
           if (result.data.items.length === 0) setError('No prices could be read from that photo. Try again in good light, flat and close up, or type the items below.');
           return load(result.data, file.name);
@@ -145,12 +146,12 @@ export function ReceiptScanner({
         setStatus(isPdf ? 'Reading the PDF…' : 'Reading the receipt with Gemini…');
         const form = new FormData();
         form.set('file', isPdf ? file : await shrink(file));
-        const result = await readReceipt(form);
+        const result = await readReceipt(form).catch(offline);
         if (!result.ok) throw new Error(result.error);
         if (result.data.needsOcr) {
           setStatus('Reading the receipt…');
           const text = await readInBrowser(file, (pct) => setStatus(`Reading the receipt… ${pct}%`));
-          const read = await readReceiptText(text);
+          const read = await readReceiptText(text).catch(offline);
           if (!read.ok) throw new Error(read.error);
           return load(read.data, file.name);
         }
@@ -204,7 +205,7 @@ export function ReceiptScanner({
         fileName: draft!.fileName,
         rawText: draft!.rawText,
         items: parsedLines.map((l) => ({ description: l.description.trim(), amountCents: l.cents!, categoryId: l.categoryId })),
-      });
+      }).catch(offline);
       if (!result.ok) return setError(result.error);
       const parts = result.data.splits.map((s) => `${s.categoryId ? byId.get(s.categoryId)?.label : 'No category'} ${money(Math.abs(s.amountCents))}`);
       setDone(
@@ -441,7 +442,7 @@ export function SavedReceipts({ receipts, categories }: { receipts: ReceiptRow[]
   const findFor = (r: ReceiptRow) =>
     start(async () => {
       setError(null);
-      const result = await findReceiptMatches({ totalCents: r.totalCents, date: r.date, merchant: r.merchant });
+      const result = await findReceiptMatches({ totalCents: r.totalCents, date: r.date, merchant: r.merchant }).catch(offline);
       if (!result.ok) return setError(result.error);
       setMatching({ receiptId: r.id, options: result.data });
     });
@@ -502,7 +503,7 @@ export function SavedReceipts({ receipts, categories }: { receipts: ReceiptRow[]
                             disabled={busy}
                             onClick={() =>
                               start(async () => {
-                                const result = await linkReceipt(r.id, m.id);
+                                const result = await linkReceipt(r.id, m.id).catch(offline);
                                 if (!result.ok) return setError(result.error);
                                 setMatching(null);
                                 router.refresh();
@@ -543,7 +544,7 @@ export function SavedReceipts({ receipts, categories }: { receipts: ReceiptRow[]
                             disabled={busy}
                             onClick={() =>
                               start(async () => {
-                                const result = await keepLookingForReceipt(r.id);
+                                const result = await keepLookingForReceipt(r.id).catch(offline);
                                 if (!result.ok) return setError(result.error);
                                 router.refresh();
                               })
@@ -575,7 +576,7 @@ export function SavedReceipts({ receipts, categories }: { receipts: ReceiptRow[]
         onConfirm={() =>
           start(async () => {
             if (!deleting) return;
-            const result = await removeReceipt(deleting.id);
+            const result = await removeReceipt(deleting.id).catch(offline);
             setDeleting(null);
             if (!result.ok) return setError(result.error);
             router.refresh();

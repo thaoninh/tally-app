@@ -1,3 +1,5 @@
+import { typeToConfirmFor } from './type-to-confirm';
+
 /** What the confirm window says before each Connections button on Accounts does anything (bug #27). */
 export type ConnectionAction = 'update' | 'reconnect' | 'remove';
 
@@ -8,6 +10,8 @@ export interface ConnectionConfirm {
   body: string[];
   confirmLabel: string;
   danger: boolean;
+  /** Text to type before the button works: only for removing, which can't be undone. */
+  typeToConfirm?: string;
 }
 
 export function connectionConfirm(action: ConnectionAction, institution: string): ConnectionConfirm {
@@ -46,6 +50,7 @@ export function connectionConfirm(action: ConnectionAction, institution: string)
         ],
         confirmLabel: 'Remove connection',
         danger: true,
+        typeToConfirm: typeToConfirmFor(institution),
       };
   }
 }

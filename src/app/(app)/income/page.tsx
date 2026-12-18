@@ -4,9 +4,13 @@ import { ManualEntryButton } from '@/components/ManualEntryForm';
 import { Card, Money, PageHeader } from '@/components/ui';
 import { getDb } from '@/db';
 import { AREA_LABELS, shortDate, todayIso } from '@/lib/format';
-import { FREQUENCY_LABELS, incomeDates, PER_YEAR } from '@/lib/income';
+import { actualBasis } from '@/lib/basis';
+import { allSwitchPlan, expectedMonthlyLabel, isCounted, isExpired, switchedLine } from '@/lib/income-switch';
+import { FREQUENCY_LABELS, incomeDates, MONTHLY_RULE, monthlyCents, monthlyTotal } from '@/lib/income';
+import { monthPeriod } from '@/lib/periods';
+import { summarize } from '@/lib/summary';
 import { requireUser } from '@/server/auth';
-import { listCategories } from '@/server/data';
+import { flows, listCategories } from '@/server/data';
 import { listIncomeSources } from '@/server/income';
 import { manualEntryAccounts } from '@/server/manual-transactions';
 
@@ -18,7 +22,15 @@ export default async function IncomePage() {
   await requireUser();
   const db = await getDb();
   const today = todayIso();
-  const [sources, categoryList, entryAccounts] = await Promise.all([listIncomeSources(db), listCategories(db), manualEntryAccounts(db)]);
+  const month = monthPeriod(today.slice(0, 7));
+  const [sources, categoryList, entryAccounts, monthRows] = await Promise.all([
+    listIncomeSources(db),
+    listCategories(db),
+    manualEntryAccounts(db),
+    flows(db, month.from, month.to),
+  ]);
+  // What actually counted as job income this month, the same number as Cash flow's Job income tile.
+  const actualJob = summarize(monthRows).job;
 
   // Income categories, labeled by area (and by property for Business investment).
   const byId = new Map(categoryList.map((c) => [c.id, c]));
@@ -31,9 +43,11 @@ export default async function IncomePage() {
     .sort((a, b) => (a.label.startsWith('Job') === b.label.startsWith('Job') ? a.label.localeCompare(b.label) : a.label.startsWith('Job') ? -1 : 1));
   const defaultCategoryId = categoryList.find((c) => c.kind === 'income' && c.area === 'job' && c.name === 'Paycheck')?.id ?? categories[0]?.id ?? null;
 
-  const active = (s: (typeof sources)[number]) => s.enabled && (!s.endDate || s.endDate >= today);
-  const monthly = sources.filter(active).reduce((sum, s) => sum + Math.round((s.amountCents * PER_YEAR[s.frequency]) / 12), 0);
-  const anyOn = sources.some((s) => s.enabled);
+  const counted = sources.filter((s) => isCounted(s, today));
+  const monthly = monthlyTotal(counted);
+  // Built from the same "counted" rule as the header, so "Turn all off" shows exactly while something counts.
+  const allPlan = allSwitchPlan(sources, today);
+  const timeZone = process.env.TZ_HOUSEHOLD ?? 'America/Los_Angeles';
 
   return (
     <>
@@ -42,7 +56,7 @@ export default async function IncomePage() {
         subtitle="Income you enter by hand, for deposits Tally can't see"
         actions={
           <>
-            {sources.length > 0 && <IncomeAllSwitch anyOn={anyOn} />}
+            {allPlan && <IncomeAllSwitch plan={allPlan} />}
             {/* A single deposit (a bonus, a paycheck that came early) rather than a schedule (bug #29). */}
             <ManualEntryButton accounts={entryAccounts} categories={categoryList} today={today} kind="income" label="One-time income" />
             <IncomeButton categories={categories} defaultCategoryId={defaultCategoryId} today={today} />
@@ -51,10 +65,44 @@ export default async function IncomePage() {
       />
       {sources.length > 0 && (
         <div className="mb-4 rounded-2xl bg-gradient-to-br from-emerald-500/15 to-transparent p-4 text-emerald-700 dark:text-emerald-300">
-          <p className="text-xs font-semibold opacity-80">About each month</p>
+          <p className="text-xs font-semibold opacity-80">{expectedMonthlyLabel(counted)}</p>
           <Money cents={monthly} className="mt-1 block text-2xl font-bold text-pos" />
           <p className="mt-0.5 text-[11px] text-muted">
-            From {sources.filter(active).length} of {sources.length} source{sources.length === 1 ? '' : 's'} that are on and not expired
+            From {counted.length} of {sources.length} source{sources.length === 1 ? '' : 's'} (counting only those on and not expired). Not what came in:
+            for that, see Cash flow.
+          </p>
+          {/* How this was calculated, like Cash flow's drill-down. */}
+          <details className="group mt-2 text-ink">
+            <summary className="flex min-h-11 cursor-pointer list-none items-center text-xs font-semibold text-accent [&::-webkit-details-marker]:hidden">
+              How this was calculated
+            </summary>
+            <ul className="divide-y divide-line rounded-xl bg-surface/70 px-3 text-xs">
+              {counted.map((s) => (
+                <li key={s.id} className="flex items-center justify-between gap-3 py-2">
+                  <span className="min-w-0">
+                    <span className="block truncate font-medium">{s.name}</span>
+                    <span className="block text-muted">
+                      <Money cents={s.amountCents} /> × {MONTHLY_RULE[s.frequency]}
+                    </span>
+                  </span>
+                  <Money cents={monthlyCents(s.amountCents, s.frequency)} className="shrink-0 font-semibold" />
+                </li>
+              ))}
+              <li className="flex items-center justify-between gap-3 py-2 font-semibold">
+                <span>= Per month</span>
+                <Money cents={monthly} />
+              </li>
+            </ul>
+            <p className="mt-2 text-[11px] text-muted">
+              Every 2 weeks is 26 paychecks a year, so a month averages 26 ÷ 12 ≈ 2.17 of them; twice a month is exactly 2. Each line is
+              rounded to the cent, then added.
+            </p>
+          </details>
+          <p className="mt-2 border-t border-emerald-500/20 pt-2 text-xs text-muted">
+            Job income that actually came in, {actualBasis(month, today).replace(/^Actual, /, '')}:{' '}
+            <Link href={`/cash-flow/detail?t=job&m=${month.key}`} className="font-semibold text-accent">
+              <Money cents={actualJob} /> →
+            </Link>
           </p>
         </div>
       )}
@@ -67,7 +115,8 @@ export default async function IncomePage() {
         ) : (
           <ul className="divide-y divide-line">
             {sources.map((s) => {
-              const expired = Boolean(s.endDate && s.endDate < today);
+              const expired = isExpired(s, today);
+              const switched = switchedLine(s, timeZone);
               const next = s.enabled && !expired ? incomeDates(s, today, addDays(today, 400))[0] : undefined;
               return (
                 <li key={s.id} className={`py-4 ${s.enabled ? '' : 'opacity-60'}`}>
@@ -78,6 +127,7 @@ export default async function IncomePage() {
                         {FREQUENCY_LABELS[s.frequency]} · {s.categoryName ? `${AREA_LABELS[s.area]} · ${s.categoryName}` : 'No category'} · since{' '}
                         {shortDate(s.startDate)}
                       </p>
+                      {switched && <p className="text-xs text-muted">{switched}</p>}
                     </div>
                     <div className="flex items-center gap-3">
                       <Money cents={s.amountCents} className="text-lg font-bold text-pos" />

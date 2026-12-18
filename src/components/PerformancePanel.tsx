@@ -10,7 +10,7 @@ export type PerformanceRow = {
   key: string;
   name: string;
   kind: string;
-  /** "Charles Schwab ••6801" */
+  /** "Charles Schwab ••6801 · Brokerage balance $1,234.00, updated 3 h ago" */
   detail: string;
   color: string;
   total: number | null;
@@ -128,12 +128,14 @@ export function PerformancePanel({
           const body = (
             <>
               <span className="min-w-0">
-                <span className="flex items-center gap-2 font-medium">
-                  <span className="h-1.5 w-4 shrink-0 rounded-full" style={{ background: r.color }} aria-hidden />
-                  <span className="truncate">{r.name}</span>
-                  <span className="shrink-0 rounded-full bg-surface-2 px-2 py-0.5 text-[11px] font-semibold text-muted">{r.kind}</span>
+                <span className="flex items-start gap-2 font-medium">
+                  <span className="mt-2 h-1.5 w-4 shrink-0 rounded-full" style={{ background: r.color }} aria-hidden />
+                  {/* Wraps instead of cutting off on a phone (QA finding 26). */}
+                  <span className="line-clamp-2 min-w-0 break-words leading-snug">
+                    {r.name} <span className="whitespace-nowrap rounded-full bg-surface-2 px-2 py-0.5 text-[11px] font-semibold text-muted">{r.kind}</span>
+                  </span>
                 </span>
-                <span className="ml-6 block truncate text-xs text-muted">{r.detail}</span>
+                <span className="ml-6 block text-xs text-muted">{r.detail}</span>
                 {r.note && <span className="ml-6 block text-[11px] text-muted">{r.note}</span>}
               </span>
               <span className="flex shrink-0 items-center gap-2">

@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { addProperty } from '@/db/defaults';
 import { categories, plaidItems } from '@/db/schema';
 import { cardBenefitName, guessCategory, matchFlags, matchRule, plaidCategoryName } from './categorize';
-import { flows, listHoldings, listTransactions, netWorthByMonth, reviewCount } from './data';
+import { flows, listAccounts, listHoldings, listTransactions, netWorthByMonth, reviewCount } from './data';
 import { createFakePlaid, tx } from './fake-plaid';
 import { createRule, setTransactionCategory, setTransactionFlags, updateTransaction } from './mutations';
 import { connectItem, disconnectItem, syncAll, syncItem } from './sync';
+import { investmentTotals } from '@/lib/investment-totals';
+import { recentEvents } from './events';
 import { testDb } from './test-db';
 
 const opts = { today: '2026-11-17', now: new Date('2026-11-17T12:00:00Z') };
@@ -319,6 +321,36 @@ describe('investments', () => {
     expect(fake.state.removed).toHaveLength(1);
     expect(await db.select().from(plaidItems)).toHaveLength(0);
     expect((await listHoldings(db)).length).toBe(3);
+  });
+
+  it('keeps the last known cost when a refresh sends none for the same shares, so the gain stays put (QA 2026-12-18)', async () => {
+    const db = await testDb();
+    const fake = createFakePlaid();
+    await connectItem(db, fake.port, 'public-invest', 'investments', opts);
+    const item = (await db.select().from(plaidItems))[0]!;
+    const headline = async () => {
+      const accounts = (await listAccounts(db)).filter((a) => a.type === 'investment' || a.type === 'retirement');
+      return investmentTotals(accounts, await listHoldings(db));
+    };
+    const before = await headline();
+    expect(before).toMatchObject({ costCents: 4_400_000, missingCostCount: 0 });
+
+    // The brokerage sends no cost basis for AAPL and the IRA's VTI this time; shares unchanged.
+    for (const h of fake.state.holdings) if (h.security_id === 'sec_aapl' || h.account_id === 'acc_ira') h.cost_basis = null;
+    await syncItem(db, fake.port, item.id, opts);
+    const after = await headline();
+    expect([after.gainCents, after.costCents, after.missingCostCount]).toEqual([before.gainCents, before.costCents, 0]);
+    expect((await recentEvents(db)).map((e) => e.message)).toContain(
+      'Fidelity sent no cost basis for 1 holding in Roth IRA with the same shares as before; kept the last cost it sent',
+    );
+
+    // A different share count is a buy or sale with a cost nobody knows yet: left out, and said so.
+    const aapl = fake.state.holdings.find((h) => h.security_id === 'sec_aapl')!;
+    aapl.quantity = 25;
+    aapl.institution_value = 5787.5;
+    await syncItem(db, fake.port, item.id, opts);
+    const bought = await headline();
+    expect([bought.missingCostCount, bought.missingCostValueCents, bought.costCents]).toEqual([1, 578_750, 4_100_000]);
   });
 
   it('on staging/previews, disconnecting leaves the shared Plaid connection alone', async () => {

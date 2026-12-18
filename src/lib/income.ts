@@ -12,6 +12,31 @@ export const FREQUENCY_LABELS: Record<IncomeFrequency, string> = {
 /** Deposits per year, to show a monthly average. */
 export const PER_YEAR: Record<IncomeFrequency, number> = { weekly: 52, biweekly: 26, semimonthly: 24, monthly: 12, quarterly: 4, yearly: 1 };
 
+/** How one deposit becomes a monthly amount, in words (QA finding 15). */
+export const MONTHLY_RULE: Record<IncomeFrequency, string> = {
+  weekly: '52 paychecks a year ÷ 12',
+  biweekly: '26 paychecks a year ÷ 12',
+  semimonthly: '2 paychecks a month',
+  monthly: '1 a month',
+  quarterly: '4 a year ÷ 12',
+  yearly: '1 a year ÷ 12',
+};
+
+/**
+ * The one monthly figure for a deposit schedule, in whole cents: every 2 weeks is 26 a year ÷ 12
+ * (not × 2), twice a month is exactly × 2, weekly is 52 ÷ 12. Rounded to the nearest cent once,
+ * per source.
+ */
+export function monthlyCents(amountCents: number, frequency: IncomeFrequency): number {
+  if (frequency === 'semimonthly') return amountCents * 2;
+  if (frequency === 'monthly') return amountCents;
+  return Math.round((amountCents * PER_YEAR[frequency]) / 12);
+}
+
+/** The expected monthly income from several sources: each rounded on its own, then added. */
+export const monthlyTotal = (sources: { amountCents: number; frequency: IncomeFrequency }[]) =>
+  sources.reduce((sum, s) => sum + monthlyCents(s.amountCents, s.frequency), 0);
+
 const DAY = 86_400_000;
 const toTime = (iso: string) => Date.parse(`${iso}T00:00:00Z`);
 const toIso = (time: number) => new Date(time).toISOString().slice(0, 10);

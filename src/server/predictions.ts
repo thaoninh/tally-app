@@ -1,9 +1,23 @@
-import { and, desc, eq, gte } from 'drizzle-orm';
+import { and, desc, eq, gte, isNull } from 'drizzle-orm';
 import type { Db } from '@/db';
-import { accountLabel, accounts, categories, incomeSources, loanDetails, stoppedPredictions, transactions } from '@/db/schema';
+import { accountLabel, accounts, categories, expectedItems, incomeSources, loanDetails, paidPredictions, stoppedPredictions, transactions } from '@/db/schema';
 import { balanceOn, dueDates, type LoanTerms } from '@/lib/loan';
 import { money, todayIso } from '@/lib/format';
-import { addDays, predictFromHistory, seriesKey, withIncome, withMortgages, type Cadence, type IncomeDue, type MortgageDue, type Prediction } from '@/lib/predictions';
+import {
+  addDays,
+  expectedPredictions,
+  paidMark,
+  predictFromHistory,
+  seriesKey,
+  withExpectedAndPaid,
+  withIncome,
+  withMortgages,
+  type Cadence,
+  type ExpectedItem,
+  type IncomeDue,
+  type MortgageDue,
+  type Prediction,
+} from '@/lib/predictions';
 import { listIncomeSources } from './income';
 import { FREQUENCY_LABELS, incomeDates } from '@/lib/income';
 
@@ -60,14 +74,74 @@ export async function upcomingPredictions(db: Db, days = 7, today = todayIso()):
   // Moving money between your own accounts shows up twice (out of one, into the other): keep the out side.
   const rows = history.filter((r) => !(r.kind === 'transfer' && r.amountCents > 0));
   const fromHistory = predictFromHistory(rows, today, to, stopped);
-  return withIncome(withMortgages(fromHistory, await mortgageDues(db, today, to), stopped), await incomeDues(db, today, to), stopped);
+  const predicted = withIncome(withMortgages(fromHistory, await mortgageDues(db, today, to), stopped), await incomeDues(db, today, to), stopped);
+  // Bills you added, and payments you marked paid (QA 2026-12-17 #20): here, so every page that
+  // lists or totals what's coming (Upcoming, Home, the Sunday notification, the agent) agrees.
+  const expected = expectedPredictions(await listExpectedItems(db), today, to).filter((p) => !stopped.has(p.key));
+  return withExpectedAndPaid(predicted, expected, await paidMarks(db, addDays(today, -400)));
+}
+
+/** The bills and income you added on Upcoming and haven't deleted. */
+export async function listExpectedItems(db: Db): Promise<ExpectedItem[]> {
+  return db
+    .select({ id: expectedItems.id, label: expectedItems.label, amountCents: expectedItems.amountCents, date: expectedItems.date, repeat: expectedItems.repeat })
+    .from(expectedItems)
+    .where(isNull(expectedItems.deletedAt))
+    .orderBy(expectedItems.date, expectedItems.id);
+}
+
+async function paidMarks(db: Db, since: string): Promise<Set<string>> {
+  const rows = await db.select({ key: paidPredictions.key, dueOn: paidPredictions.dueOn }).from(paidPredictions).where(gte(paidPredictions.dueOn, since));
+  return new Set(rows.map((r) => paidMark(r.key, r.dueOn)));
+}
+
+export type ExpectedInput = { label: string; amountCents: number; date: string; repeat: 'none' | 'monthly' };
+
+/** Adds a bill (negative) or income (positive) you expect, once or every month. Returns its id. */
+export async function addExpectedItem(db: Db, input: ExpectedInput, userId: string | null = null, today = todayIso()): Promise<number> {
+  const label = input.label.trim();
+  if (!label) throw new Error('Name it, for example Water bill or Bonus');
+  if (!Number.isInteger(input.amountCents) || input.amountCents === 0) throw new Error('Enter an amount above zero');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date) || Number.isNaN(Date.parse(`${input.date}T00:00:00Z`))) throw new Error('Pick the date it is due');
+  if (input.date < today) throw new Error('That date has passed. Pick today or a later date.');
+  if (input.date > addDays(today, 366)) throw new Error('That date is more than a year away. Check the year.');
+  const [row] = await db
+    .insert(expectedItems)
+    .values({ label, amountCents: input.amountCents, date: input.date, repeat: input.repeat, createdBy: userId })
+    .returning({ id: expectedItems.id });
+  return row!.id;
+}
+
+/** Deletes a bill you added (kept, so Undo can bring it back). */
+export async function deleteExpectedItem(db: Db, id: number) {
+  const done = await db.update(expectedItems).set({ deletedAt: new Date() }).where(and(eq(expectedItems.id, id), isNull(expectedItems.deletedAt))).returning({ id: expectedItems.id });
+  if (done.length === 0) throw new Error('That one was already deleted');
+}
+
+/** Undo for `deleteExpectedItem`. */
+export async function restoreExpectedItem(db: Db, id: number) {
+  await db.update(expectedItems).set({ deletedAt: null }).where(eq(expectedItems.id, id));
+}
+
+/**
+ * "Paid" / "Received": this one payment leaves Upcoming and its totals; the series is still
+ * expected next time. `due` is the day it was scheduled for (`dueOf`).
+ */
+export async function markPredictionPaid(db: Db, p: { key: string; due: string; label: string; amountCents: number }, today = todayIso()) {
+  const values = { key: p.key, dueOn: p.due, label: p.label, amountCents: p.amountCents, paidOn: today };
+  await db.insert(paidPredictions).values(values).onConflictDoUpdate({ target: [paidPredictions.key, paidPredictions.dueOn], set: values });
+}
+
+/** Undo for `markPredictionPaid`: expect it again. */
+export async function unmarkPredictionPaid(db: Db, key: string, due: string) {
+  await db.delete(paidPredictions).where(and(eq(paidPredictions.key, key), eq(paidPredictions.dueOn, due)));
 }
 
 /** Deposits from the income sources you entered (the ones that are on). */
 async function incomeDues(db: Db, from: string, to: string): Promise<IncomeDue[]> {
   const sources = (await listIncomeSources(db)).filter((s) => s.enabled);
-  // Twice a month shows as about every two weeks.
-  const cadence = (f: (typeof sources)[number]['frequency']): Cadence => (f === 'semimonthly' ? 'biweekly' : f);
+  // Twice a month stays twice a month (24 a year), never "every 2 weeks" (26 a year).
+  const cadence = (f: (typeof sources)[number]['frequency']): Cadence => f;
   return sources.flatMap((s) =>
     incomeDates(s, from, to).map((date) => ({ key: `income:${s.id}`, label: s.name, date, cents: s.amountCents, cadence: cadence(s.frequency) })),
   );
@@ -106,6 +180,29 @@ export async function predictionDetail(db: Db, key: string, today = todayIso()):
   const next = (await upcomingPredictions(db, 120, today)).filter((p) => p.key === key).slice(0, 6);
   const [stoppedRow] = await db.select().from(stoppedPredictions).where(eq(stoppedPredictions.key, key));
   const stopped = stoppedRow ? { stoppedOn: stoppedRow.stoppedOn, amountCents: stoppedRow.amountCents } : null;
+
+  if (key.startsWith('expected:')) {
+    const id = Number(key.split(':')[1]);
+    if (!Number.isInteger(id)) return null;
+    const [item] = await db.select().from(expectedItems).where(eq(expectedItems.id, id));
+    if (!item || item.deletedAt) return null;
+    return {
+      key,
+      label: item.label,
+      source: 'expected',
+      next,
+      stopped: null,
+      history: [],
+      origin: {
+        title: 'Added by you on Upcoming',
+        lines: [
+          `${money(Math.abs(item.amountCents))} ${item.amountCents < 0 ? 'to pay' : 'coming in'}`,
+          item.repeat === 'monthly' ? `On day ${Number(item.date.slice(8, 10))} of every month, from ${item.date}` : `Once, on ${item.date}`,
+        ],
+        href: '/upcoming',
+      },
+    };
+  }
 
   if (key.startsWith('mortgage:') || key.startsWith('income:')) {
     const id = Number(key.split(':')[1]);

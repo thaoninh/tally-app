@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { buildManifest, DEFAULT_LOOK, tallySvg } from './app-icon';
+import { buildManifest, DEFAULT_LOOK, firstThatFits, ICON_IMAGE_MAX, iconColor, iconLookFrom, isIconColor, PICTURE_TRIES, tallySvg } from './app-icon';
 import { ICONS } from './app-icon';
 import { themeIconBase, themeTile } from './themes';
 
@@ -158,5 +158,48 @@ describe('service worker', () => {
         }),
       },
     ]);
+  });
+});
+
+describe('icon color from the spectrum slider', () => {
+  it('accepts the named colors and any #rrggbb', () => {
+    expect(isIconColor('purple')).toBe(true);
+    expect(isIconColor('#1A2b3c')).toBe(true);
+    expect(isIconColor('pink')).toBe(false);
+    expect(isIconColor('#12345')).toBe(false);
+    expect(isIconColor('url(x)')).toBe(false);
+    expect(iconColor('#1A2B3C')).toBe('#1a2b3c');
+    expect(iconColor('purple')).toBe('#7c3aed');
+    expect(iconColor('nope')).toBe('#0f766e');
+    const look = iconLookFrom({ ICON_COLOR: '#336699' }, 'MyMoney');
+    expect(buildManifest('MyMoney', look).theme_color).toBe('#336699');
+  });
+});
+
+describe('shrinking a picked picture', () => {
+  const sized = (lengths: number[]) => {
+    const tried: string[] = [];
+    let i = 0;
+    const url = firstThatFits((t) => {
+      tried.push(`${t.size} ${t.type}`);
+      return 'x'.repeat(lengths[i++] ?? 0);
+    });
+    return { url, tried };
+  };
+
+  it('keeps the 512 PNG when it fits', () => {
+    expect(sized([1000]).tried).toEqual(['512 image/png']);
+  });
+
+  it('falls back to JPEG for a photo too big as PNG (the 700,000-character error)', () => {
+    const { url, tried } = sized([900_000, 120_000]);
+    expect(url).toHaveLength(120_000);
+    expect(tried).toEqual(['512 image/png', '512 image/jpeg']);
+  });
+
+  it('gives null when even the smallest is too big', () => {
+    const { url, tried } = sized(PICTURE_TRIES.map(() => ICON_IMAGE_MAX + 1));
+    expect(url).toBeNull();
+    expect(tried).toHaveLength(PICTURE_TRIES.length);
   });
 });

@@ -2,7 +2,10 @@ import type { ReportTxn } from '@/lib/report';
 import { and, asc, desc, eq, gte, ilike, inArray, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
 import type { Db } from '@/db';
 import { applyOverride } from '@/lib/holding-override';
+import { housingCategoryIds, isFixedCost } from '@/lib/fixed-costs';
 import { countedParts } from '@/lib/receipt';
+import { todayIso } from '@/lib/format';
+import type { TransactionSort } from '@/lib/transaction-views';
 import { manualDeposits } from './income';
 import { estimatedMortgagePayments } from './mortgage-payments';
 import {
@@ -76,6 +79,8 @@ export type TransactionFilters = {
   categoryId?: number;
   area?: Area;
   kind?: CategoryKind;
+  /** Which way the money moved: in (amount > 0) or out (amount < 0). */
+  direction?: 'in' | 'out';
   from?: string;
   to?: string;
   review?: boolean;
@@ -91,6 +96,10 @@ export type TransactionFilters = {
    * personal income or spending by its sign.
    */
   flow?: { area?: Area; kind: 'income' | 'expense'; flag?: 'recurring' | 'fixed' };
+  /** With `flow`: the last day counted (default today), as countedTransactions. */
+  today?: string;
+  /** Newest first unless set. */
+  sort?: TransactionSort;
   limit?: number;
   offset?: number;
 };
@@ -113,11 +122,12 @@ type TransactionPart = {
  * (countedTransactions).
  */
 async function flowTransactions(db: Db, f: TransactionFilters, flow: NonNullable<TransactionFilters['flow']>) {
-  const { flow: _flow, limit = 100, offset = 0, ...rest } = f;
+  const { flow: _flow, limit = 100, offset = 0, today = todayIso(), ...rest } = f;
+  // Never past today, as countedTransactions: a row dated later is scheduled, not counted yet.
   const all = await transactionRows(db, {
     ...rest,
+    to: rest.to && rest.to < today ? rest.to : today,
     ...(flow.flag === 'recurring' && { recurring: true }),
-    ...(flow.flag === 'fixed' && { fixedCost: true }),
     limit: 100_000,
     offset: 0,
     counted: true,
@@ -142,11 +152,14 @@ async function flowTransactions(db: Db, f: TransactionFilters, flow: NonNullable
     const kind = c?.kind ?? (amountCents > 0 ? 'income' : 'expense');
     return kind === flow.kind && (!flow.area || (c?.area ?? 'personal') === flow.area);
   };
+  // Fixed costs: each part by the shared definition, exactly as countedTransactions counts it.
+  const housing = flow.flag === 'fixed' ? await housingCategories(db) : null;
   const out: ((typeof all)[number] & TransactionPart)[] = [];
   for (const row of all) {
     const splits = splitRows.filter((s) => s.transactionId === row.id);
     for (const p of countedParts(row, splits)) {
       if (!fits(p.categoryId, p.amountCents)) continue;
+      if (housing && !isFixedCost({ fixedCost: row.fixedCost, categoryId: p.categoryId }, housing)) continue;
       out.push(
         p.splitId === null && splits.length === 0
           ? row
@@ -179,12 +192,18 @@ async function transactionRows(db: Db, f: TransactionFilters & { counted?: boole
       sql`coalesce(${categories.kind}, case when ${transactions.amountCents} > 0 then 'income' else 'expense' end) = ${f.kind}`,
     );
   }
+  if (f.direction === 'in') where.push(sql`${transactions.amountCents} > 0`);
+  if (f.direction === 'out') where.push(sql`${transactions.amountCents} < 0`);
   if (f.from) where.push(gte(transactions.date, f.from));
   if (f.to) where.push(lte(transactions.date, f.to));
   if (f.review) where.push(isNull(transactions.categoryId));
   if (f.ids) where.push(f.ids.length ? inArray(transactions.id, f.ids) : sql`false`);
   if (f.recurring) where.push(eq(transactions.recurring, true));
-  if (f.fixedCost) where.push(eq(transactions.fixedCost, true));
+  if (f.fixedCost) {
+    // The shared definition (src/lib/fixed-costs.ts): marked fixed, or a mortgage/rent category.
+    const housing = [...(await housingCategories(db))];
+    where.push(housing.length ? or(eq(transactions.fixedCost, true), inArray(transactions.categoryId, housing)) : eq(transactions.fixedCost, true));
+  }
   if (f.counted) {
     // What Cash flow counts (countedTransactions); which area and kind each part is in is decided by flowTransactions.
     where.push(eq(transactions.excluded, false), sql`(${categories.kind} is null or ${categories.kind} <> 'transfer')`);
@@ -208,6 +227,7 @@ async function transactionRows(db: Db, f: TransactionFilters & { counted?: boole
       accountName: accountLabel,
       accountMask: accounts.mask,
       accountType: accounts.type,
+      accountInstitution: accounts.institutionName,
       /** Divided between categories by a receipt (transaction_splits). */
       split: sql<boolean>`exists (select 1 from transaction_splits s where s.transaction_id = ${transactions.id})`,
       /** When it was saved in Tally, and for one added by hand, who added it (bug #22). */
@@ -219,11 +239,20 @@ async function transactionRows(db: Db, f: TransactionFilters & { counted?: boole
     .leftJoin(categories, eq(categories.id, transactions.categoryId))
     .leftJoin(user, eq(user.id, transactions.createdBy))
     .where(and(...where))
-    .orderBy(desc(transactions.date), desc(transactions.id))
+    .orderBy(...transactionOrder(f.sort))
     .limit(f.limit ?? 100)
     .offset(f.offset ?? 0);
 }
 export type TransactionRow = Awaited<ReturnType<typeof transactionRows>>[number] & TransactionPart;
+
+/** Amount sorts go by size, money in or out alike; ties newest first. */
+function transactionOrder(sort: TransactionSort = 'newest'): SQL[] {
+  const size = sql`abs(${transactions.amountCents})`;
+  if (sort === 'oldest') return [asc(transactions.date), asc(transactions.id)];
+  if (sort === 'largest') return [desc(size), desc(transactions.date), desc(transactions.id)];
+  if (sort === 'smallest') return [asc(size), desc(transactions.date), desc(transactions.id)];
+  return [desc(transactions.date), desc(transactions.id)];
+}
 
 export async function reviewCount(db: Db): Promise<number> {
   const [row] = await db
@@ -232,6 +261,11 @@ export async function reviewCount(db: Db): Promise<number> {
     .innerJoin(accounts, eq(accounts.id, transactions.accountId))
     .where(and(isNull(transactions.categoryId), eq(accounts.hidden, false)));
   return row?.n ?? 0;
+}
+
+/** Mortgage and rent categories: their costs always count as fixed (src/lib/fixed-costs.ts). */
+async function housingCategories(db: Db): Promise<Set<number>> {
+  return housingCategoryIds(await db.select({ id: categories.id, name: categories.name, kind: categories.kind, parentId: categories.parentId }).from(categories));
 }
 
 export type FlowRow = {
@@ -255,10 +289,10 @@ export type FlowRow = {
  * accounts and transactions you excluded are left out. Uncategorized money counts as personal,
  * income if it came in and spending if it went out.
  */
-export async function flows(db: Db, from: string, to: string): Promise<FlowRow[]> {
+export async function flows(db: Db, from: string, to: string, today = todayIso()): Promise<FlowRow[]> {
   // Added up from the same rows Reports lists, so the two can never disagree.
   const groups = new Map<string, FlowRow>();
-  for (const r of await countedTransactions(db, from, to)) {
+  for (const r of await countedTransactions(db, from, to, today)) {
     const month = r.date.slice(0, 7);
     const key = [month, r.kind, r.area, r.categoryId, r.accountId, r.recurring, r.fixedCost, r.fromMortgage ?? '', r.fromIncome ?? ''].join('|');
     const g = groups.get(key);
@@ -282,12 +316,64 @@ export async function flows(db: Db, from: string, to: string): Promise<FlowRow[]
 
 /**
  * The one place that decides what counts as income and spending: every transaction from `from` to
- * `to`, one row each. Transfers, card payments, hidden accounts and transactions you left out are
- * not here; uncategorized money counts by its sign; estimated mortgage payments (Mortgages tab) and
- * deposits you entered (Income tab) are added when no matching bank transaction exists. Cash flow,
- * Home, Reports, Forecast and the AI ideas all add up these same rows, so they always agree.
+ * `to`, one row each, never past `today` (QA 2026-12-18: an entry dated Dec 31 is not part of
+ * "Actual, Dec 1–17 (so far)"; it shows as scheduled instead, see scheduledTransactions). Transfers,
+ * card payments, hidden accounts and transactions you left out are not here; uncategorized money
+ * counts by its sign; estimated mortgage payments (Mortgages tab) and deposits you entered (Income
+ * tab) are added when no matching bank transaction exists. Cash flow, Home, Reports, Forecast and the
+ * AI ideas all add up these same rows, so they always agree.
  */
-export async function countedTransactions(db: Db, from: string, to: string): Promise<ReportTxn[]> {
+export async function countedTransactions(db: Db, from: string, to: string, today = todayIso()): Promise<ReportTxn[]> {
+  const through = to < today ? to : today;
+  const recorded = through < from ? [] : await recordedTransactions(db, from, through);
+  const mortgages: ReportTxn[] = (await estimatedMortgagePayments(db, from, to, today)).map((p) => ({
+    id: null,
+    date: p.date,
+    kind: 'expense',
+    area: p.area,
+    categoryId: p.categoryId,
+    accountId: p.accountId,
+    merchant: `${p.name} (estimated)`,
+    description: 'Mortgage payment Tally estimates from the Mortgages tab',
+    recurring: true,
+    fixedCost: true,
+    source: 'estimate',
+    cents: p.cents,
+    fromMortgage: p.name,
+  }));
+  const deposits: ReportTxn[] = (await manualDeposits(db, from, to, today)).map((d) => ({
+    id: null,
+    date: d.date,
+    kind: 'income',
+    area: d.area,
+    categoryId: d.categoryId,
+    accountId: 0,
+    merchant: `${d.name} (estimated)`,
+    description: 'Deposit you entered on the Income tab',
+    recurring: true,
+    fixedCost: false,
+    source: 'estimate',
+    cents: d.cents,
+    fromIncome: d.name,
+  }));
+  return [...recorded, ...mortgages, ...deposits];
+}
+
+/**
+ * Transactions in `from`–`to` dated after `today` (usually ones added by hand ahead of time): not
+ * counted yet anywhere, shown as "Scheduled, Dec 31" under a period's actual numbers. Counted the
+ * same way as countedTransactions once their date comes.
+ */
+export async function scheduledTransactions(db: Db, from: string, to: string, today = todayIso()): Promise<ReportTxn[]> {
+  const after = isoDayAfter(today);
+  const start = from > after ? from : after;
+  return start > to ? [] : recordedTransactions(db, start, to);
+}
+
+const isoDayAfter = (iso: string) => new Date(Date.parse(`${iso}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+
+/** Every recorded transaction from `from` to `to` that counts (countedTransactions without the estimates or the cut at today). */
+async function recordedTransactions(db: Db, from: string, to: string): Promise<ReportTxn[]> {
   type Raw = {
     id: number;
     date: string;
@@ -324,9 +410,10 @@ export async function countedTransactions(db: Db, from: string, to: string): Pro
     order by s.id`)) as unknown as {
     rows: { id: number; transaction_id: number; category_id: number | null; amount_cents: string | number; kind: CategoryKind | null; area: Area | null }[];
   };
+  const housing = await housingCategories(db);
   const splitsByTxn = new Map<number, typeof splitRows.rows>();
   for (const s of splitRows.rows) splitsByTxn.set(s.transaction_id, [...(splitsByTxn.get(s.transaction_id) ?? []), s]);
-  const recorded: ReportTxn[] = result.rows.flatMap((r) => {
+  return result.rows.flatMap((r) => {
     const amount = Number(r.amount_cents);
     const base = {
       id: r.id,
@@ -339,7 +426,17 @@ export async function countedTransactions(db: Db, from: string, to: string): Pro
       source: r.source,
     };
     const splits = splitsByTxn.get(r.id);
-    if (!splits) return [{ ...base, kind: r.kind, area: r.area, categoryId: r.category_id, cents: r.kind === 'income' ? amount : -amount }];
+    if (!splits)
+      return [
+        {
+          ...base,
+          kind: r.kind,
+          area: r.area,
+          categoryId: r.category_id,
+          fixedCost: isFixedCost({ kind: r.kind, fixedCost: r.fixed_cost, categoryId: r.category_id }, housing),
+          cents: r.kind === 'income' ? amount : -amount,
+        },
+      ];
     const info = new Map(splits.map((s) => [s.id, s]));
     return countedParts(
       { amountCents: amount, categoryId: r.category_id },
@@ -354,43 +451,13 @@ export async function countedTransactions(db: Db, from: string, to: string): Pro
           kind: kind as 'income' | 'expense',
           area: s ? (s.area ?? 'personal') : r.area,
           categoryId: p.categoryId,
+          fixedCost: isFixedCost({ kind: kind as 'income' | 'expense', fixedCost: r.fixed_cost, categoryId: p.categoryId }, housing),
           cents: kind === 'income' ? p.amountCents : -p.amountCents,
           ...(p.splitId !== null && { splitId: p.splitId }),
         },
       ];
     });
   });
-  const mortgages: ReportTxn[] = (await estimatedMortgagePayments(db, from, to)).map((p) => ({
-    id: null,
-    date: p.date,
-    kind: 'expense',
-    area: p.area,
-    categoryId: p.categoryId,
-    accountId: p.accountId,
-    merchant: `${p.name} (estimated)`,
-    description: 'Mortgage payment Tally estimates from the Mortgages tab',
-    recurring: true,
-    fixedCost: true,
-    source: 'estimate',
-    cents: p.cents,
-    fromMortgage: p.name,
-  }));
-  const deposits: ReportTxn[] = (await manualDeposits(db, from, to)).map((d) => ({
-    id: null,
-    date: d.date,
-    kind: 'income',
-    area: d.area,
-    categoryId: d.categoryId,
-    accountId: 0,
-    merchant: `${d.name} (estimated)`,
-    description: 'Deposit you entered on the Income tab',
-    recurring: true,
-    fixedCost: false,
-    source: 'estimate',
-    cents: d.cents,
-    fromIncome: d.name,
-  }));
-  return [...recorded, ...mortgages, ...deposits];
 }
 
 /** Net worth at the end of each month, from the balances recorded on each refresh. */

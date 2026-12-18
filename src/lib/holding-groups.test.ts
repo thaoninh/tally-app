@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatHoldingSort, groupByAccount, groupByTicker, holdingHref, holdingMetrics, matchesHoldingKey, parseHoldingSort, sortHoldings, tickerKey, type GroupableHolding } from './holding-groups';
+import { formatHoldingSort, groupByAccount, holdingSortSaved, holdingSortState, tapHoldingSort, nextHoldingSort, sortCaption, groupByTicker, holdingHref, holdingMetrics, matchesHoldingKey, parseHoldingSort, sortHoldings, tickerKey, type GroupableHolding } from './holding-groups';
 
 const h = (over: Partial<GroupableHolding>): GroupableHolding => ({
   accountId: 1,
@@ -100,6 +100,36 @@ describe('sorting', () => {
     ]);
   });
 
+  it('sorts by gain $ across accounts with blanks last, and inside each account too (QA 2026-12-18)', () => {
+    const rows2 = [
+      h({ accountId: 1, accountName: 'Big', securityId: 1, ticker: 'BIG', valueCents: 90_000, costBasisCents: 89_000 }), // +1,000
+      h({ accountId: 1, accountName: 'Big', securityId: 2, ticker: null, name: 'Cash', isCash: true, valueCents: 50_000, costBasisCents: null }),
+      h({ accountId: 1, accountName: 'Big', securityId: 3, ticker: 'NOC', valueCents: 40_000, costBasisCents: null }),
+      h({ accountId: 1, accountName: 'Big', securityId: 4, ticker: 'WIN', valueCents: 10_000, costBasisCents: 2_000 }), // +8,000
+      h({ accountId: 2, accountName: 'Small', securityId: 5, ticker: 'SML', valueCents: 30_000, costBasisCents: 10_000 }), // +20,000
+      h({ accountId: 3, accountName: 'None', securityId: 6, ticker: 'NIL', valueCents: 99_000, costBasisCents: null }),
+    ];
+    const sort = { key: 'gain', dir: 'desc' } as const;
+    // Every holding in one order (By ticker): blanks last, largest value first among them.
+    const flat = sortHoldings(groupByTicker(rows2), sort, (g) => ({ ...g, name: g.key }));
+    expect(flat.map((g) => g.key)).toEqual(['SML', 'WIN', 'BIG', 'NIL', 'CASH', 'NOC']);
+    // By account: accounts by their gain, an account with no gain last; each one's holdings the same way.
+    const groups = sortHoldings(groupByAccount(rows2), sort, (g) => ({ ...g, name: g.accountName }));
+    expect(groups.map((g) => g.accountName)).toEqual(['Small', 'Big', 'None']);
+    expect(sortHoldings(groups[1]!.holdings, sort, (r) => holdingMetrics(r)).map((r) => r.ticker ?? 'cash')).toEqual(['WIN', 'BIG', 'cash', 'NOC']);
+  });
+
+  it('taps: a new sort starts in its usual direction, the chosen one reverses, and the caption says which', () => {
+    expect(nextHoldingSort({ key: 'value', dir: 'desc' }, 'gain')).toEqual({ key: 'gain', dir: 'desc' });
+    expect(nextHoldingSort({ key: 'gain', dir: 'desc' }, 'gain')).toEqual({ key: 'gain', dir: 'asc' });
+    expect(nextHoldingSort({ key: 'gain', dir: 'asc' }, 'name')).toEqual({ key: 'name', dir: 'asc' });
+    expect(sortCaption({ key: 'gain', dir: 'desc' }, 'ticker')).toBe('By gain $, largest first. No gain (no cost basis, or cash) goes last.');
+    expect(sortCaption({ key: 'name', dir: 'asc' }, 'single')).toBe('By name, A to Z.');
+    expect(sortCaption({ key: 'gainPct', dir: 'asc' }, 'account')).toBe(
+      'Accounts by gain %, smallest first, and the holdings inside each the same way. No gain (no cost basis, or cash) goes last. By ticker lists every holding in one order.',
+    );
+  });
+
   it('reads the saved preference and falls back to largest value first', () => {
     expect(parseHoldingSort('gainPct:asc')).toEqual({ key: 'gainPct', dir: 'asc' });
     expect(parseHoldingSort(null)).toEqual({ key: 'value', dir: 'desc' });
@@ -121,5 +151,48 @@ describe('holding detail links', () => {
     expect(matchesHoldingKey(brk, 'VTI', 'BRK-B')).toBe(false);
     expect(matchesHoldingKey({ ticker: null, name: 'Stable Value Fund', isCash: false }, 'name:stable value fund', null)).toBe(true);
     expect(matchesHoldingKey({ ticker: null, name: 'Cash', isCash: true }, 'CASH', null)).toBe(true);
+  });
+
+  it('puts blank gains last in Gain order, even when a value is missing (NaN) or a cost is undefined', () => {
+    const items = [
+      { name: 'a', valueCents: 1000, gainCents: null, costCents: 0 },
+      { name: 'b', valueCents: 500, gainCents: 200, costCents: 300 },
+      { name: 'c', valueCents: Number.NaN, gainCents: Number.NaN, costCents: 100 },
+      { name: 'd', valueCents: 900, gainCents: -50, costCents: 950 },
+      { name: 'e', valueCents: 50, gainCents: null, costCents: 0 },
+      { name: 'f', valueCents: 700, gainCents: 400, costCents: 300 },
+    ];
+    const order = (dir: 'asc' | 'desc', key: 'gain' | 'gainPct' = 'gain') => sortHoldings(items, { key, dir }, (x) => x).map((x) => x.name).join('');
+    expect(order('desc')).toBe('fbdaec');
+    expect(order('asc')).toBe('dbfaec');
+    expect(order('desc', 'gainPct')).toBe('fbdaec');
+    // A holding with no cost at all (undefined) has no gain, rather than NaN.
+    const h = { accountId: 1, accountName: 'A', institutionName: null, securityId: 1, ticker: 'X', name: 'X', isCash: false, quantity: 1, price: 1, valueCents: 100, costBasisCents: undefined as unknown as null };
+    expect(holdingMetrics(h).gainCents).toBeNull();
+  });
+});
+
+describe('the holdings sort on screen (polish 2026-12-18)', () => {
+  const gain = { key: 'gain', dir: 'desc' } as const;
+  const value = { key: 'value', dir: 'desc' } as const;
+
+  it('re-orders as soon as a sort is tapped, before the save comes back', () => {
+    const tapped = tapHoldingSort(holdingSortState(gain), 'value');
+    expect(tapped).toEqual({ shown: value, saved: gain });
+    expect(holdingSortSaved(tapped, value, true)).toEqual({ shown: value, saved: value });
+  });
+
+  it('goes back to the last saved sort when the save fails', () => {
+    const tapped = tapHoldingSort(holdingSortState(value), 'gain');
+    expect(holdingSortSaved(tapped, gain, false)).toEqual({ shown: value, saved: value });
+  });
+
+  it('keeps a later tap when an earlier save fails', () => {
+    let s = tapHoldingSort(holdingSortState(value), 'gain');
+    s = tapHoldingSort(s, 'name');
+    s = holdingSortSaved(s, gain, false);
+    expect(s.shown).toEqual({ key: 'name', dir: 'asc' });
+    s = holdingSortSaved(s, { key: 'name', dir: 'asc' }, true);
+    expect(s).toEqual({ shown: { key: 'name', dir: 'asc' }, saved: { key: 'name', dir: 'asc' } });
   });
 });

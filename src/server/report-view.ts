@@ -1,3 +1,4 @@
+import { accountDisplayName } from '@/lib/account-names';
 import type { Db } from '@/db';
 import { categoryLabel } from '@/lib/categories';
 import { filterReport, type Lookup, type ReportQuery } from '@/lib/report';
@@ -20,7 +21,7 @@ export async function loadReport(db: Db, query: ReportQuery) {
     },
     account: (id) => {
       const a = accountsById.get(id);
-      return a && `${a.name}${a.mask ? ` ··${a.mask}` : ''}`;
+      return a && accountDisplayName(a);
     },
   };
   return { all: rows, rows: filterReport(rows, query, query.tab), filtered: filterReport(rows, query), categoryList, accountList, look };

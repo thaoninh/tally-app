@@ -21,7 +21,7 @@ export const FEATURES = [
   {
     key: 'assistant',
     label: 'Ask Tally',
-    hint: 'Type what to change, like “income of $400 on Nov 20”, and confirm what Tally fills in.',
+    hint: 'Ask about your money, like “What’s my net worth?”, or type what to change, like “income of $400 on Nov 20”, and confirm what Tally fills in.',
     defaultOn: false,
     needsGemini: true,
   },

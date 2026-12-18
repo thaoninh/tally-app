@@ -93,7 +93,7 @@ export function buildCashFlowPrompt(s: CashFlowSummary): string {
   const ofIncome = (n: number) => (s.incomeDollars > 0 ? percentText(n / s.incomeDollars) : 'n/a');
   const ofSpending = (n: number) => (s.spendingDollars > 0 ? percentText(n / s.spendingDollars) : 'n/a');
   return [
-    `You are a careful, practical personal-finance assistant. Below is one US household's cash flow for ${s.label}. Amounts are in US dollars, rounded to whole dollars. Fixed costs are bills the household marked as staying about the same each time. Recurring means it repeats on a schedule.`,
+    `You are a careful, practical personal-finance assistant. Below is one US household's cash flow for ${s.label}. Amounts are in US dollars, rounded to whole dollars. Fixed costs are bills the household marked as staying about the same each time, plus every mortgage and rent payment. Recurring means it repeats on a schedule.`,
     '',
     'Overview:',
     `- Money in: ${usd(s.incomeDollars)}`,

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, useTransition, type ReactNode } from 'react';
 import { addMortgage, editMortgage, removeMortgage } from '@/app/actions';
 import type { MortgageRow } from '@/server/loans';
+import { useConfirm, useToast } from './Feedback';
 import { buttonClass } from './ui';
 
 const field = 'w-full rounded-xl border border-line bg-surface-2 px-3 py-2.5 text-base outline-none focus:border-accent sm:text-sm';
@@ -68,6 +69,8 @@ function MortgageDialog({
   const ref = useRef<HTMLDialogElement>(null);
   const router = useRouter();
   const [pending, start] = useTransition();
+  const confirm = useConfirm();
+  const toast = useToast();
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState(mortgage?.name ?? '');
   const [lender, setLender] = useState(mortgage?.lender ?? '');
@@ -117,13 +120,25 @@ function MortgageDialog({
       onClose();
     });
 
-  const remove = () => {
-    if (!mortgage || !window.confirm(`Remove ${mortgage.name}? Its balance history goes too. Transactions are not affected.`)) return;
+  const remove = async () => {
+    if (!mortgage) return;
+    const ok = await confirm({
+      title: `Remove ${mortgage.name}?`,
+      body: 'Its balance history goes too. Transactions are not affected.',
+      confirmLabel: 'Remove',
+      danger: true,
+    });
+    if (!ok) return;
     start(async () => {
-      const result = await removeMortgage(mortgage.accountId);
+      // The error goes in the sheet: a toast would sit under this modal sheet's backdrop.
+      const result = await removeMortgage(mortgage.accountId).catch(() => ({
+        ok: false as const,
+        error: 'That didn’t work: Tally couldn’t reach the server. Check your connection and try again.',
+      }));
       if (!result.ok) return setError(result.error);
       router.refresh();
       onClose();
+      toast.success(`${mortgage.name} removed`);
     });
   };
 
@@ -144,8 +159,8 @@ function MortgageDialog({
       >
         <div className="flex items-center justify-between border-b border-line p-5">
           <h2 className="text-lg font-semibold">{mortgage ? `Edit ${mortgage.name}` : 'Add a mortgage'}</h2>
-          <button type="button" onClick={onClose} aria-label="Close" className="-mr-2 rounded-lg p-2 text-muted hover:bg-surface-2">
-            <X className="size-5" />
+          <button type="button" onClick={onClose} aria-label="Close" title="Close" className="-mr-2 grid size-11 place-items-center rounded-lg text-muted hover:bg-surface-2">
+            <X className="size-5" aria-hidden />
           </button>
         </div>
         <div className="flex-1 space-y-4 overflow-y-auto p-5">

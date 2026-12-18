@@ -147,6 +147,9 @@ export const accounts = pgTable('accounts', {
   hidden: boolean('hidden').notNull().default(false),
   /** Which card this is (a key of `CARD_PRODUCTS` or of `card_products`), chosen on Card fees vs. benefits; null = guessed. */
   cardProduct: text('card_product'),
+  /** Someone said this isn't a duplicate of the same-looking accounts (Accounts' "Not a duplicate"), with why. */
+  notDuplicateAt: timestamp('not_duplicate_at', { withTimezone: true }),
+  notDuplicateReason: text('not_duplicate_reason'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -364,6 +367,44 @@ export const stoppedPredictions = pgTable('stopped_predictions', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+/**
+ * A bill or income you expect, added by hand on Upcoming (QA 2026-12-17 #20): once, or on the same
+ * day every month. It is listed and totalled through `upcomingPredictions` like the predicted ones.
+ * Deleting sets `deleted_at`, so Undo can bring it back.
+ */
+export const expectedItems = pgTable('expected_items', {
+  id: serial('id').primaryKey(),
+  label: text('label').notNull(),
+  /** Negative is a bill (money out), positive is money coming in, like transactions. */
+  amountCents: cents('amount_cents').notNull(),
+  /** The day it is due; for a monthly one, the first time. */
+  date: date('date', { mode: 'string' }).notNull(),
+  repeat: text('repeat', { enum: ['none', 'monthly'] }).notNull().default('none'),
+  createdBy: text('created_by').references(() => user.id, { onDelete: 'set null' }),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * One expected payment marked "Paid" or "Received" on Upcoming (QA 2026-12-17 #20), so it leaves
+ * the list and its totals; the rest of the series is still expected. Keyed by the series
+ * (`Prediction.key`) and the day it was due. Undo deletes the row.
+ */
+export const paidPredictions = pgTable(
+  'paid_predictions',
+  {
+    key: text('key').notNull(),
+    /** The day it was due (its scheduled date, even when shown as overdue on a later day). */
+    dueOn: date('due_on', { mode: 'string' }).notNull(),
+    label: text('label').notNull(),
+    amountCents: cents('amount_cents').notNull(),
+    /** The day it was marked, in the household's time zone. */
+    paidOn: date('paid_on', { mode: 'string' }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.key, t.dueOn] })],
+);
+
 /** Every notification Tally sent someone, for the in-app list (read or not). */
 export const notifications = pgTable(
   'notifications',
@@ -377,6 +418,8 @@ export const notifications = pgTable(
     url: text('url').notNull(),
     tag: text('tag'),
     readAt: timestamp('read_at', { withTimezone: true }),
+    /** Deleted from the list (kept, so Undo can bring it back and a tagged notice isn't sent again). */
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index('notifications_user').on(t.userId, t.createdAt)],
@@ -471,6 +514,8 @@ export const appEvents = pgTable('app_events', {
   kind: text('kind').notNull(),
   message: text('message').notNull(),
   details: text('details'),
+  /** Dismissed from Settings → Recent problems (kept for Undo). */
+  dismissedAt: timestamp('dismissed_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -559,6 +604,9 @@ export const incomeSources = pgTable('income_sources', {
   /** Which income category it counts under (Paycheck by default). */
   categoryId: integer('category_id').references(() => categories.id, { onDelete: 'set null' }),
   enabled: boolean('enabled').notNull().default(true),
+  /** When and by whom it was last turned on or off (only the on/off switches set these). */
+  enabledChangedAt: timestamp('enabled_changed_at', { withTimezone: true }),
+  enabledChangedBy: text('enabled_changed_by').references(() => user.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });

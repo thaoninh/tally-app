@@ -1,8 +1,10 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
 import { saveCostBasis } from '@/app/actions';
+import { useConfirm } from './Feedback';
 import { buttonClass } from './ui';
 
 /** "17,000" or "$17000.50" → 1700050 cents; null when it isn't a positive number. */
@@ -45,6 +47,7 @@ export function CostBasisForm({
   const [total, setTotal] = useState(asText(costBasisCents === null ? null : costBasisCents / 100, 2));
   const [message, setMessage] = useState<string | null>(null);
   const [pending, start] = useTransition();
+  const confirm = useConfirm();
 
   // Shares or average cost changed: work the total out from them.
   const fromParts = (nextShares: string, nextAvg: string) => {
@@ -55,7 +58,7 @@ export function CostBasisForm({
 
   const save = (basis: Parameters<typeof saveCostBasis>[1]) =>
     start(async () => {
-      const result = await saveCostBasis(accountId, basis);
+      const result = await saveCostBasis(accountId, basis).catch(offline);
       if (!result.ok) return setMessage(result.error);
       if (basis === null) {
         setShares('');
@@ -141,7 +144,9 @@ export function CostBasisForm({
           Save
         </button>
         {costBasisCents !== null && (
-          <button type="button" disabled={pending} onClick={() => save(null)} className={buttonClass.ghost}>
+          <button type="button" disabled={pending} onClick={async () => {
+              if (await confirm({ title: 'Clear what you put in?', body: 'The cost you entered for this account is removed, so its gain can’t be shown until you enter it again.', confirmLabel: 'Clear', danger: true })) save(null);
+            }} className={buttonClass.ghost}>
             Clear
           </button>
         )}

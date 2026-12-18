@@ -1,7 +1,7 @@
 import { ChevronLeft } from 'lucide-react';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { ResumeButton, StopButton } from '@/components/UpcomingList';
+import { DeleteExpectedButton, PaidButton, ResumeButton, StopButton } from '@/components/UpcomingList';
 import { amountText, CADENCE } from '@/lib/upcoming';
 import { Card, Money } from '@/components/ui';
 import { getDb } from '@/db';
@@ -41,14 +41,20 @@ export default async function PredictionPage({ params }: { params: Promise<{ key
           {stopped
             ? `Will no longer happen · stopped ${longDate(stopped.stoppedOn)}`
             : first
-              ? `Next ${longDate(first.date)} · ${first.source === 'mortgage' ? 'every month' : CADENCE[first.cadence].toLowerCase()}`
+              ? `Next ${longDate(first.date)} · ${first.source === 'mortgage' ? 'every month' : first.cadence === 'once' ? 'once' : CADENCE[first.cadence].toLowerCase()}`
               : 'Not expected in the next few months'}
         </p>
         {first?.approximate && (
           <p className="mt-1 text-xs text-muted">The amount changes, so this is the middle of the last {Math.min(RECENT, recentDays.length)}.</p>
         )}
         <div className="mt-3 flex justify-center">
-          {stopped ? (
+          {detail.source === 'expected' ? (
+            first && (
+              <span className="inline-flex items-center gap-1 text-sm text-muted">
+                Paid <PaidButton p={first} /> · Delete <DeleteExpectedButton p={first} />
+              </span>
+            )
+          ) : stopped ? (
             <span className="inline-flex items-center gap-1 text-sm text-muted">
               Expect it again <ResumeButton row={{ key, label }} />
             </span>

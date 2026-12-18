@@ -2,7 +2,7 @@
 
 import { ChevronDown } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { longDate, money } from '@/lib/format';
+import { amountTone, longDate, money, signedMoney } from '@/lib/format';
 import type { CategoryRow, TransactionRow } from '@/server/data';
 import { TransactionSheet } from './TransactionSheet';
 
@@ -79,7 +79,8 @@ export function Breakdown({ sections, categories }: { sections: BreakdownSection
                   · {section.rows.length} transaction{section.rows.length === 1 ? '' : 's'}
                 </span>
               </h2>
-              <span className={`num font-bold ${section.sign === 1 ? 'text-pos' : ''}`}>{money(total)}</span>
+              {/* Signed as the tile it opens from (polish 2026-12-18 A3): income +$ in green, spending -$ plain. */}
+              <span className={`num whitespace-nowrap font-bold ${amountTone(section.sign * total)}`}>{signedMoney(section.sign * total)}</span>
             </div>
             {groups.length === 0 && <p className="px-4 py-6 text-center text-sm text-muted">Nothing in this period.</p>}
             {groups.map((group) => {
@@ -96,7 +97,7 @@ export function Breakdown({ sections, categories }: { sections: BreakdownSection
                     <ChevronDown className={`size-4 text-muted transition ${collapsed.has(groupKey) ? '-rotate-90' : ''}`} aria-hidden />
                     <span aria-hidden>{group.emoji}</span>
                     <span className="flex-1">{group.title}</span>
-                    <span className="num">{money(group.cents)}</span>
+                    <span className={`num whitespace-nowrap ${amountTone(section.sign * group.cents)}`}>{signedMoney(section.sign * group.cents)}</span>
                   </button>
                   {!collapsed.has(groupKey) &&
                     group.types.map((type) => (
@@ -106,7 +107,7 @@ export function Breakdown({ sections, categories }: { sections: BreakdownSection
                             <span>
                               <span aria-hidden>{type.emoji}</span> {type.title} · {type.rows.length}
                             </span>
-                            <span className="num">{money(type.cents)}</span>
+                            <span className={`num whitespace-nowrap ${amountTone(section.sign * type.cents)}`}>{signedMoney(section.sign * type.cents)}</span>
                           </p>
                         )}
                         <ul>
@@ -121,7 +122,7 @@ export function Breakdown({ sections, categories }: { sections: BreakdownSection
                                 >
                                   <span className="w-14 shrink-0 text-xs text-muted">{longDate(row.date).replace(/^\w+, /, '').replace(/, \d{4}$/, '')}</span>
                                   <span className="min-w-0 flex-1">
-                                    <span className="block truncate">{row.merchant ?? row.name}</span>
+                                    <span className="block break-words">{row.merchant ?? row.name}</span>
                                     <span className="block truncate text-xs text-muted">
                                       {row.accountName}
                                       {row.pending ? ' · Pending' : ''}
@@ -129,7 +130,7 @@ export function Breakdown({ sections, categories }: { sections: BreakdownSection
                                       {counted < 0 ? (section.sign === -1 ? ' · Refund' : ' · Money out') : ''}
                                     </span>
                                   </span>
-                                  <span className={`num shrink-0 ${counted < 0 ? 'text-muted' : ''}`}>{money(counted)}</span>
+                                  <span className={`num shrink-0 whitespace-nowrap ${amountTone(row.amountCents)}`}>{signedMoney(row.amountCents)}</span>
                                 </button>
                               </li>
                             );

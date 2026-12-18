@@ -1,17 +1,20 @@
-import { and, count, desc, eq, gt, gte, isNull, like, lt, lte } from 'drizzle-orm';
+import { and, count, desc, eq, gt, gte, inArray, isNotNull, isNull, like, lt, lte } from 'drizzle-orm';
 import type { Db } from '@/db';
 import { notifications, transactions, userSettings } from '@/db/schema';
 
+/** One person's notifications still in their list (not deleted). */
+const shown = (userId: string) => and(eq(notifications.userId, userId), isNull(notifications.deletedAt));
+
 /** The in-app list of notifications: one person's newest first. */
 export async function listNotifications(db: Db, userId: string, limit = 100) {
-  return db.select().from(notifications).where(eq(notifications.userId, userId)).orderBy(desc(notifications.createdAt), desc(notifications.id)).limit(limit);
+  return db.select().from(notifications).where(shown(userId)).orderBy(desc(notifications.createdAt), desc(notifications.id)).limit(limit);
 }
 
 export async function unreadNotifications(db: Db, userId: string): Promise<number> {
   const [row] = await db
     .select({ n: count() })
     .from(notifications)
-    .where(and(eq(notifications.userId, userId), isNull(notifications.readAt)));
+    .where(and(shown(userId), isNull(notifications.readAt)));
   return Number(row?.n ?? 0);
 }
 
@@ -27,6 +30,29 @@ export async function markAllNotificationsRead(db: Db, userId: string) {
     .update(notifications)
     .set({ readAt: new Date() })
     .where(and(eq(notifications.userId, userId), isNull(notifications.readAt)));
+}
+
+/**
+ * Deletes notifications from one person's list (QA 2026-12-18 B8): the ones listed, or every read
+ * one with 'read'. They're only marked, so Undo can bring them back and a notice sent once per tag
+ * (card warnings, sign-in problems) isn't sent again. Returns the moment, which Undo passes back.
+ */
+export async function deleteNotifications(db: Db, userId: string, ids: number[] | 'read', now = new Date()): Promise<{ count: number; at: string }> {
+  if (ids !== 'read' && ids.length === 0) return { count: 0, at: now.toISOString() };
+  const rows = await db
+    .update(notifications)
+    .set({ deletedAt: now })
+    .where(and(shown(userId), ids === 'read' ? isNotNull(notifications.readAt) : inArray(notifications.id, ids)))
+    .returning({ id: notifications.id });
+  return { count: rows.length, at: now.toISOString() };
+}
+
+/** Undo for deleteNotifications: that person's notifications deleted at that moment come back. */
+export async function restoreNotifications(db: Db, userId: string, at: string) {
+  await db
+    .update(notifications)
+    .set({ deletedAt: null })
+    .where(and(eq(notifications.userId, userId), eq(notifications.deletedAt, new Date(at))));
 }
 
 /** How far before a notice its refresh can have started; a full refresh takes well under this. */

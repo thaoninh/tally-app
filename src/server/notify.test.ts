@@ -52,6 +52,8 @@ describe('alerts', () => {
       '1 new transaction to review',
       'Chase needs you to sign in',
     ]);
+    // Opens Chase's own row on Accounts, with its Reconnect button (QA 2026-12-18 B6).
+    expect(notices.at(-1)?.url).toBe('/accounts#connection-9');
     expect(noticesFor([row({ amountCents: -60000 })], [], { largeChargeCents: null, review: false, connections: false }, '2026-11-10')).toEqual([]);
   });
 

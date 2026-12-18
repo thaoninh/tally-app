@@ -1,19 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import {
   assignColors,
+  clearFiltersHref,
   colorSlot,
   filterReport,
   foldSlices,
+  groupsLeftOut,
   groupTotals,
   monthlyTotals,
   parseReportKind,
   parseReportQuery,
+  rangeDates,
+  rangeLabel,
   reportCsv,
   reportDetail,
   reportDetailHref,
   reportKindQuery,
   reportQueryString,
   sankeyData,
+  sliceHref,
   summarizeReport,
   type Lookup,
   type ReportTxn,
@@ -57,6 +62,8 @@ describe('report views', () => {
     expect(reportQueryString(parseReportQuery({}, '2026-11-19'))).toBe('');
     expect(parseReportQuery({ range: 'last_month' }, '2026-01-10')).toMatchObject({ from: '2025-12-01', to: '2025-12-31' });
     expect(parseReportQuery({ range: 'custom', from: '2026-05-01', to: '2026-02-01' }, '2026-11-19')).toMatchObject({ from: '2026-02-01', to: '2026-05-01' });
+    // A day that doesn't exist falls back instead of reaching the database.
+    expect(parseReportQuery({ range: 'custom', from: '2026-13-01', to: '2026-02-30' }, '2026-11-19')).toMatchObject({ from: '2026-01-01', to: '2026-11-19' });
     expect(parseReportQuery({ tab: 'income', chart: 'sankey' }, '2026-11-19').chart).toBe('pie');
   });
 
@@ -118,10 +125,142 @@ describe('report views', () => {
       ['Personal spending', 'Shopping', 20000],
       ['Personal spending', 'Needs a category', 1500],
     ]);
-    // Spending more than came in: the difference comes from savings.
+    expect(nodes[0]).toMatchObject({ name: 'Total income', cents: 500000 });
+    // Spending more than came in: one honest bar for the difference, and the middle is total spending.
     const over = sankeyData([t({ kind: 'income', categoryId: 1, cents: 100 }), t({ categoryId: 2, cents: 300 })], look, false);
-    expect(over.nodes.map((x) => x.name)).toContain('From savings');
-    expect(over.nodes.map((x) => x.name)).not.toContain('Net income');
+    expect(over.nodes.map((x) => [x.name, x.cents])).toEqual([
+      ['Total spending', 300],
+      ['Paycheck', 100],
+      ['Spent more than came in', 200],
+      ['Personal spending', 300],
+      ['Groceries', 300],
+    ]);
+  });
+
+  describe('Sankey adds up to the Summary (QA 2026-12-18)', () => {
+    /** Every node's share of the basis, and the chart's totals worked back from its nodes. */
+    const check = (data: ReturnType<typeof sankeyData>, txns: ReportTxn[]) => {
+      const s = summarizeReport(txns);
+      expect([data.income, data.spending, data.net]).toEqual([s.income, s.spending, s.net]);
+      for (const n of data.nodes) expect(n.cents).toBeLessThanOrEqual(data.basis); // no share over 100%
+      const col = (c: number, test: (name: string) => boolean = () => true) => data.nodes.filter((x) => x.column === c && test(x.name)).reduce((a, x) => a + x.cents, 0);
+      const into = col(0, (x) => !x.endsWith('(refunds)') && x !== 'Spent more than came in');
+      const refunds = col(0, (x) => x.endsWith('(refunds)'));
+      const paidBack = col(2, (x) => x.endsWith('(paid back)'));
+      const groups = col(2, (x) => !x.endsWith('(paid back)') && x !== 'Net income');
+      // The parts drawn, less what's drawn on the other side, are the Summary's totals to the cent.
+      expect(into - paidBack).toBe(s.income);
+      expect(groups - refunds).toBe(s.spending);
+      const netNode = data.nodes.find((x) => x.name === 'Net income')?.cents ?? 0;
+      const short = data.nodes.find((x) => x.name === 'Spent more than came in')?.cents ?? 0;
+      expect(netNode - short).toBe(s.net);
+      // Only a middle bar that is exactly the income is called "Total income".
+      const middle = data.nodes.find((x) => x.column === 1);
+      if (middle?.name === 'Total income') expect(middle.cents).toBe(s.income);
+      if (middle?.name === 'Total spending') expect(middle.cents).toBe(s.spending);
+      expect(data.nodes.map((x) => x.name)).not.toContain('From savings');
+    };
+
+    it('never invents income when spending is more (income sources off: $2,200 in, $9,899.99 out)', () => {
+      const txns = [
+        t({ kind: 'income', area: 'job', categoryId: 1, cents: 220000 }),
+        t({ categoryId: 3, cents: 528264, fixedCost: true }),
+        t({ categoryId: 4, cents: 461735 }),
+        t({ categoryId: 2, cents: 5000 }),
+        t({ categoryId: 2, cents: -22330 }), // a big return: Groceries nets -$173.30
+      ];
+      const data = sankeyData(txns, look, false);
+      check(data, txns);
+      const s = summarizeReport(txns);
+      expect(s.net).toBe(-752669);
+      const node = (name: string) => data.nodes.find((x) => x.name === name);
+      expect(node('Total income')).toBeUndefined();
+      expect(node('Spent more than came in')!.cents).toBe(752669);
+      expect(node('Groceries (refunds)')!.cents).toBe(17330);
+      expect(data.basisLabel).toBe('Money out');
+      expect(data.basis).toBe(989999);
+      expect(data.note).toContain('$7,526.69 more was spent than came in');
+      expect(data.reversed).toEqual([{ label: 'Groceries', emoji: '🛒', cents: 17330, side: 'spending' }]);
+    });
+
+    it('draws income that went back out on the money-out side (last year: $8,875.00 apart)', () => {
+      const txns = [
+        t({ kind: 'income', area: 'job', categoryId: 1, cents: 18671875 }),
+        t({ kind: 'income', area: 'rental', categoryId: 4, cents: 125000 }),
+        t({ kind: 'income', area: 'rental', categoryId: 4, cents: -1012500 }), // Shopping as income nets -$8,875.00
+        t({ categoryId: 3, cents: 12000000, fixedCost: true }),
+        t({ categoryId: 2, cents: 3786164 }),
+      ];
+      const data = sankeyData(txns, look, false);
+      check(data, txns);
+      expect(summarizeReport(txns)).toMatchObject({ income: 17784375, net: 1998211 });
+      expect(data.nodes.find((x) => x.name === 'Net income')!.cents).toBe(1998211);
+      expect(data.nodes.find((x) => x.name === 'Shopping (paid back)')!.cents).toBe(887500);
+      expect(data.basisLabel).toBe('Money in');
+      expect(data.note).toBeNull();
+    });
+
+    it('shows an honest chart with no income at all', () => {
+      const txns = [t({ categoryId: 2, cents: 5000 }), t({ categoryId: 4, cents: 2500 })];
+      const data = sankeyData(txns, look, false);
+      check(data, txns);
+      expect(data.basisLabel).toBe('Total spending');
+      expect(data.nodes.find((x) => x.name === 'Spent more than came in')!.cents).toBe(7500);
+      expect(data.note).toBe('No income in these dates: all $75.00 of spending came from savings or credit.');
+    });
+
+    it('adds up whatever the mix, folded or not', () => {
+      const cases = [rows, rows.filter((r) => r.kind === 'expense'), rows.filter((r) => r.kind === 'income'), [...rows, t({ categoryId: 4, cents: -900000 })]];
+      for (const txns of cases) for (const all of [false, true]) check(sankeyData(txns, look, all, 1), txns);
+      expect(sankeyData([], look, false).links).toEqual([]);
+    });
+  });
+
+  it('lists what a pie leaves out, so the pie plus it is the Summary', () => {
+    const spend = [...rows.filter((r) => r.kind === 'expense'), t({ categoryId: 4, cents: -30000 })];
+    const shown = groupTotals(spend, 'category', look).reduce((a, x) => a + x.cents, 0);
+    const out = groupsLeftOut(spend, 'category', look);
+    expect(out.map((x) => [x.label, x.cents])).toEqual([['Shopping', -10000]]);
+    expect(shown + out.reduce((a, x) => a + x.cents, 0)).toBe(summarizeReport(spend).spending);
+  });
+
+  it('opens what a pie slice holds', () => {
+    const q = parseReportQuery({ tab: 'spending', range: 'last_month', area: 'personal' }, '2026-11-19');
+    const href = sliceHref(q, { key: 'c:2', label: 'Groceries' })!;
+    const url = new URL(href, 'https://tally.test');
+    expect(url.pathname).toBe('/reports/detail');
+    expect(url.searchParams.get('kind')).toBe('expense');
+    expect(parseReportQuery(Object.fromEntries(url.searchParams), '2026-11-19')).toMatchObject({ categories: [2], areas: ['personal'], from: '2026-10-01', to: '2026-10-31' });
+    expect(sliceHref({ ...q, tab: 'income' }, { key: 'a:0', label: 'Income tab (estimated)' })).toContain('kind=income');
+    expect(sliceHref(q, { key: 'area:rental', label: 'Rental' })).toContain('area=rental');
+    expect(sliceHref(q, { key: 'm:heb', label: 'HEB' })).toBe('/transactions?q=HEB&from=2026-10-01&to=2026-10-31&view=expense');
+    expect(sliceHref(q, { key: 'c:none', label: 'Needs a category' })).toBeNull();
+    expect(sliceHref(q, { key: 'other', label: 'Everything else' })).toBeNull();
+  });
+
+  it('makes "Last 12 months" a true trailing year, not this year (QA 2026-12-18)', () => {
+    expect(rangeDates('last_12', '2026-12-17')).toEqual({ from: '2025-12-18', to: '2026-12-17' });
+    expect(rangeDates('last_12', '2026-12-17')).not.toEqual(rangeDates('this_year', '2026-12-17'));
+    expect(rangeDates('this_year', '2026-12-17')).toEqual({ from: '2026-01-01', to: '2026-12-17' });
+    expect(rangeDates('last_12', '2026-03-01')).toEqual({ from: '2025-03-02', to: '2026-03-01' });
+    expect(rangeDates('last_12', '2028-02-29')).toEqual({ from: '2027-03-01', to: '2028-02-29' });
+    expect(rangeLabel(rangeDates('last_12', '2026-12-17'))).toBe('Dec 18, 2025 – Dec 17, 2026');
+  });
+
+  it('names a category split between fixed and not fixed by its part, so the same label never shows two amounts', () => {
+    const split = [
+      t({ kind: 'income', categoryId: 1, cents: 1_000_000 }),
+      t({ categoryId: 3, cents: 528264, fixedCost: true }),
+      t({ categoryId: 3, cents: 1781802 }),
+      t({ categoryId: 2, cents: 1000 }),
+    ];
+    const { nodes } = sankeyData(split, look, false);
+    const names = nodes.filter((x) => x.column === 3).map((x) => [x.name, x.cents]);
+    expect(names).toEqual([
+      ['Mortgage & rent (fixed part)', 528264],
+      ['Mortgage & rent (not fixed)', 1781802],
+      ['Groceries', 1000],
+    ]);
   });
 
   it('totals by month and writes the rows as CSV', () => {
@@ -211,5 +350,22 @@ describe('report views', () => {
       expect(all.estimated).toHaveLength(2); // two estimates on the same day are both kept
       expect(all.rows.map((r) => r.date)).toEqual([...all.rows.map((r) => r.date)].sort().reverse());
     });
+  });
+});
+
+describe('clearFiltersHref', () => {
+  const today = '2026-12-18';
+  it('clears the filters and keeps a custom range, the tab and the chart', () => {
+    const q = parseReportQuery({ tab: 'spending', chart: 'bar', range: 'custom', from: '2026-03-01', to: '2026-05-31', cat: '4,7', acc: '2', group: 'account' }, today);
+    expect(clearFiltersHref(q)).toBe('/reports?tab=spending&range=custom&from=2026-03-01&to=2026-05-31&chart=bar');
+  });
+
+  it('keeps a preset range', () => {
+    expect(clearFiltersHref(parseReportQuery({ range: 'last_month', area: 'personal', src: 'noreport', all: '1' }, today))).toBe('/reports?range=last_month');
+  });
+
+  it('offers nothing when only the dates differ', () => {
+    expect(clearFiltersHref(parseReportQuery({ range: 'custom', from: '2026-03-01', to: '2026-05-31' }, today))).toBeNull();
+    expect(clearFiltersHref(parseReportQuery({}, today))).toBeNull();
   });
 });

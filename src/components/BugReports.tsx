@@ -1,11 +1,13 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { Bug, Check, Copy, ImagePlus, MessageSquare, Pencil, Trash2, X } from 'lucide-react';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, useTransition } from 'react';
 import { changeBugStatus, commentOnBug, editBugReport, removeBugComment, removeBugReport, reportBug } from '@/app/actions';
 import type { BugStatus } from '@/db/schema';
 import { BUG_IMAGE_TARGET_BYTES, BUG_STATUS_LABELS, bugFixCommand, MAX_BUG_IMAGES, type BugCommandInput } from '@/lib/bugs';
+import { useAction, useConfirm, useToast } from './Feedback';
 import { buttonClass } from './ui';
 
 const field = 'w-full rounded-xl border border-line bg-surface-2 px-3 py-2.5 text-base outline-none focus:border-accent sm:text-sm';
@@ -140,13 +142,13 @@ function ReportBugDialog({ bug, onClose }: { bug?: EditableBug; onClose: () => v
       const images = shots.map((shot) => ('saved' in shot ? { id: shot.id } : { data: shot.data, type: shot.type }));
       const newImages = shots.filter((shot): shot is Shot => !('saved' in shot)).map((shot) => ({ data: shot.data, type: shot.type }));
       if (bug) {
-        const result = await editBugReport(bug.id, { description, images });
+        const result = await editBugReport(bug.id, { description, images }).catch(offline);
         if (!result.ok) return setError(result.error);
         router.refresh();
         return onClose();
       }
       const page = `${path}${window.location.search}`.slice(0, 500);
-      const result = await reportBug({ description, page, images: newImages });
+      const result = await reportBug({ description, page, images: newImages }).catch(offline);
       if (!result.ok) return setError(result.error);
       setSent(result.data);
       router.refresh();
@@ -254,6 +256,7 @@ export function BugStatusControl({ id, status }: { id: number; status: BugStatus
   const router = useRouter();
   const [pending, start] = useTransition();
   const [value, setValue] = useState(status);
+  const toast = useToast();
   return (
     <div role="radiogroup" aria-label={`Status of bug #${id}`} className="inline-flex rounded-xl border border-line bg-surface-2 p-0.5">
       {(Object.keys(BUG_STATUS_LABELS) as BugStatus[]).map((s) => (
@@ -267,8 +270,11 @@ export function BugStatusControl({ id, status }: { id: number; status: BugStatus
             start(async () => {
               const before = value;
               setValue(s);
-              const result = await changeBugStatus(id, s);
-              if (!result.ok) setValue(before);
+              const result = await changeBugStatus(id, s).catch(offline);
+              if (!result.ok) {
+                setValue(before);
+                toast.error(result.error);
+              }
               router.refresh();
             })
           }
@@ -315,19 +321,29 @@ export function CopyFixCommand({ bug }: { bug: Omit<BugCommandInput, 'origin'> }
 export function DeleteBugButton({ id }: { id: number }) {
   const router = useRouter();
   const [pending, start] = useTransition();
+  const confirm = useConfirm();
+  const act = useAction();
+  const remove = async () => {
+    const ok = await confirm({
+      title: `Delete bug #${id}?`,
+      body: "Its screenshots and comments go too. This can't be undone.",
+      confirmLabel: 'Delete',
+      danger: true,
+    });
+    if (!ok) return;
+    start(async () => {
+      const done = await act(() => removeBugReport(id), { success: `Bug #${id} deleted` });
+      if (done.ok) router.refresh();
+    });
+  };
   return (
     <button
       type="button"
       aria-label={`Delete bug #${id}`}
+      title={`Delete bug #${id}`}
       disabled={pending}
-      className={buttonClass.ghost}
-      onClick={() => {
-        if (!window.confirm(`Delete bug #${id}? This can't be undone.`)) return;
-        start(async () => {
-          await removeBugReport(id);
-          router.refresh();
-        });
-      }}
+      className={`${buttonClass.ghost} min-h-11 min-w-11`}
+      onClick={remove}
     >
       <Trash2 className="size-4" aria-hidden />
     </button>
@@ -343,24 +359,26 @@ export function BugComments({ bugId, fixed, comments }: { bugId: number; fixed: 
   const [open, setOpen] = useState(false);
   const [body, setBody] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const confirm = useConfirm();
+  const act = useAction();
 
   const add = () =>
     start(async () => {
       setError(null);
       if (!body.trim()) return setError('Write a comment first');
-      const result = await commentOnBug(bugId, body);
+      const result = await commentOnBug(bugId, body).catch(offline);
       if (!result.ok) return setError(result.error);
       setBody('');
       setOpen(false);
       router.refresh();
     });
 
-  const remove = (id: number) => {
-    if (!window.confirm('Delete this comment?')) return;
+  const remove = async (id: number) => {
+    if (!(await confirm({ title: 'Delete this comment?', confirmLabel: 'Delete', danger: true }))) return;
     start(async () => {
-      const result = await removeBugComment(id);
-      if (!result.ok) setError(result.error);
-      router.refresh();
+      // A toast, not the form's error line: that line only shows while the comment box is open.
+      const done = await act(() => removeBugComment(id), { success: 'Comment deleted' });
+      if (done.ok) router.refresh();
     });
   };
 
@@ -376,8 +394,9 @@ export function BugComments({ bugId, fixed, comments }: { bugId: number; fixed: 
                 {c.mine && (
                   <button
                     type="button"
-                    className="ml-auto rounded p-1 hover:text-neg disabled:opacity-50"
+                    className="-my-3 -mr-2 ml-auto inline-flex size-11 items-center justify-center rounded-lg hover:text-neg disabled:opacity-50"
                     aria-label="Delete comment"
+                    title="Delete comment"
                     disabled={pending}
                     onClick={() => remove(c.id)}
                   >

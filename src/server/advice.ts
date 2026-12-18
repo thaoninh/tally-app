@@ -6,6 +6,7 @@ import { aiSuggestions, type Area } from '@/db/schema';
 import { buildCashFlowPrompt, dollars, merchantLines, type CashFlowSummary } from '@/lib/advice';
 import { categoryLabel } from '@/lib/categories';
 import { cashFlowInsights } from '@/lib/cashflow-insights';
+import { housingCategoryIds, isFixedCost } from '@/lib/fixed-costs';
 import type { Period } from '@/lib/periods';
 import type { AiPort } from './ai';
 import { flows, listCategories, listTransactions } from './data';
@@ -56,6 +57,7 @@ export async function cashFlowPrompt(db: Db, period: Period): Promise<string | n
   if (insights.income === 0 && insights.spending === 0) return null;
 
   const byId = new Map(categories.map((c) => [c.id, c]));
+  const housing = housingCategoryIds(categories);
   const nameOf = (id: number | null) => {
     const category = id === null ? undefined : byId.get(id);
     return category ? categoryLabel(category, byId) : 'No category';
@@ -90,8 +92,8 @@ export async function cashFlowPrompt(db: Db, period: Period): Promise<string | n
       .sort((a, b) => b[1] - a[1])
       .map(([area, cents]) => ({ name: INCOME_LABELS[area], dollars: dollars(cents) })),
     categories: shownCategories,
-    fixedLines: merchantLines(merchantRows.filter((_, i) => expenses[i]!.fixedCost), FIXED_LINES),
-    otherLines: merchantLines(merchantRows.filter((_, i) => !expenses[i]!.fixedCost), OTHER_LINES),
+    fixedLines: merchantLines(merchantRows.filter((_, i) => isFixedCost(expenses[i]!, housing)), FIXED_LINES),
+    otherLines: merchantLines(merchantRows.filter((_, i) => !isFixedCost(expenses[i]!, housing)), OTHER_LINES),
   };
   return buildCashFlowPrompt(summary);
 }

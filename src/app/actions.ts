@@ -4,11 +4,15 @@ import { revalidatePath } from 'next/cache';
 import { after } from 'next/server';
 import { z } from 'zod';
 import { getDb, type Db } from '@/db';
+import { ask, run, type ActionResult } from '@/server/action-runner';
 import { AREAS, BUG_STATUSES, WATCH_LISTS, CATEGORY_KINDS, INCOME_FREQUENCIES } from '@/db/schema';
 import { monthPeriod, yearPeriod, type Period } from '@/lib/periods';
 import { HOLDING_SORT_KEYS, type HoldingSort } from '@/lib/holding-groups';
 import { AiFailure, geminiConfigured, geminiJson, getAi } from '@/server/ai';
-import { askTally as askTallyFor, cancelTally, confirmTally, MAX_TEXT, recentTally, refineTally, undoTally } from '@/server/assistant';
+import { cancelTally, confirmTally, MAX_TEXT, recentTally, refineTally, undoTally } from '@/server/assistant';
+import { askAnything } from '@/server/agent/ask';
+import { realAgentGemini } from '@/server/agent/gemini';
+import { onceEach } from '@/server/agent/tools';
 import { MAX_TARGETS } from '@/server/assistant/shared';
 import { aiCallsInLastDay, cashFlowAdvice, cashFlowPrompt, cashFlowState, cashFlowTopic, AI_DAILY_LIMIT } from '@/server/advice';
 import { beginAiRequest, runAiRequest } from '@/server/ai-requests';
@@ -43,11 +47,12 @@ import { createMortgage, deleteMortgage, updateMortgage } from '@/server/loans';
 import { addBugComment, createBugReport, deleteBugComment, deleteBugReport, setBugStatus, updateBugReport } from '@/server/bugs';
 import { BUG_IMAGE_TYPES, MAX_BUG_IMAGES } from '@/lib/bugs';
 import { isThemeKey, type ThemeKey } from '@/lib/themes';
-import { addToWatchlist, removeFromWatchlist, setWatchOrder } from '@/server/quotes';
+import { addToWatchlist, defaultQuotes, removeFromWatchlist, setWatchOrder } from '@/server/quotes';
 import { setHoldingOverride } from '@/server/holding-overrides';
 import { addManualHolding, deleteManualHolding, updateManualHolding } from '@/server/manual-holdings';
-import { createIncomeSource, deleteIncomeSource, setAllIncomeSources, updateIncomeSource } from '@/server/income';
-import { addManualTransaction, deleteManualTransaction, manualEntryAccounts, updateManualTransaction } from '@/server/manual-transactions';
+import { createIncomeSource, deleteIncomeSource, setAllIncomeSources, setIncomeSourceEnabled, updateIncomeSource } from '@/server/income';
+import { END_BEFORE_START, endDateError } from '@/lib/income-form';
+import { addManualTransaction, deleteManualTransaction, manualEntryAccounts, saveManualEntry, updateManualTransaction } from '@/server/manual-transactions';
 import { rentcastConfigured } from '@/server/rentcast';
 import { applyReportImport, planReportImport, undoReportImport } from '@/server/report-import';
 import {
@@ -60,11 +65,11 @@ import {
 } from '@/server/statement-import';
 import { deleteSavedReport, saveReport } from '@/server/reports';
 import { deleteReceipt, draftFromText, keepLooking, matchReceipt, readReceiptFile, receiptMatches, saveReceipt, splitsFor } from '@/server/receipts';
-import { savePlan } from '@/server/forecast';
 import { checkReceipts, notifyUser, pushConfigured, sendToUser, syncAllAndNotify, weekAheadNotice } from '@/server/notify';
 import { markAllNotificationsRead, markNotificationRead } from '@/server/inbox';
 import { resumePrediction, stopPrediction, upcomingPredictions } from '@/server/predictions';
 import { todayIso } from '@/lib/format';
+import { AMOUNT_TOO_BIG, MAX_AMOUNT_CENTS } from '@/lib/amount-limit';
 import { getFeatures, removePushDevice, saveNotificationPrefs, savePushDevice, setColorTheme, setFeatures, setThemeAppIcon } from '@/server/mutations';
 import { isFeatureKey } from '@/lib/features';
 import {
@@ -75,41 +80,17 @@ import {
   type SyncResult,
 } from '@/server/sync';
 
-export type ActionResult<T = undefined> = { ok: true; data: T } | { ok: false; error: string };
-
-async function run<T>(work: () => Promise<T>): Promise<ActionResult<T>> {
-  await requireUser();
-  try {
-    const data = await work();
-    revalidatePath('/', 'layout');
-    return { ok: true, data };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Something went wrong';
-    await recordEvent(await getDb(), 'action', message).catch(() => console.error('Action failed', error));
-    return { ok: false, error: message };
-  }
-}
+export type { ActionResult } from '@/server/action-runner';
 
 const id = z.number().int().positive();
+/** A money amount someone typed, in cents, either sign: at most $100,000,000 (`MAX_AMOUNT_CENTS`). */
+const handCents = () => z.number().int().min(-MAX_AMOUNT_CENTS, AMOUNT_TOO_BIG).max(MAX_AMOUNT_CENTS, AMOUNT_TOO_BIG);
 
 /** "2026-11" for a month or "2026" for a year, as the Cash flow page shows them. */
 function periodFrom(key: string): Period {
   if (/^\d{4}-(0[1-9]|1[0-2])$/.test(key)) return monthPeriod(key);
   if (/^\d{4}$/.test(key)) return yearPeriod(Number(key));
   throw new Error('Unknown period');
-}
-
-/** Like run, for reads that change nothing, so the pages are not refreshed afterwards. */
-async function ask<T>(kind: string, work: () => Promise<T>): Promise<ActionResult<T>> {
-  await requireUser();
-  try {
-    return { ok: true, data: await work() };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Something went wrong';
-    // Keep the reason, never the prompt or the key.
-    if (error instanceof AiFailure) await recordEvent(await getDb(), kind, message).catch(() => undefined);
-    return { ok: false, error: message };
-  }
 }
 
 /** The cash flow prompt, to copy into any AI app, whether Gemini is set up here, and where its ideas stand. */
@@ -386,7 +367,7 @@ export async function categorizeMany(transactionIds: number[], categoryId: numbe
 }
 
 const costBasisInput = z
-  .union([z.object({ totalCents: z.number().int() }), z.object({ shares: z.number().finite(), avgPrice: z.number().finite() })])
+  .union([z.object({ totalCents: handCents() }), z.object({ shares: z.number().finite(), avgPrice: z.number().finite() })])
   .nullable();
 
 export async function saveCostBasis(accountId: number, basis: { totalCents: number } | { shares: number; avgPrice: number } | null) {
@@ -476,14 +457,14 @@ const mortgageInput = z.object({
   name: z.string().max(80),
   lender: z.string().max(80).nullable(),
   ratePercent: z.number(),
-  paymentCents: z.number().int(),
-  escrowCents: z.number().int(),
+  paymentCents: handCents(),
+  escrowCents: handCents(),
   paymentDay: z.number().int(),
-  balanceCents: z.number().int(),
+  balanceCents: handCents(),
   balanceDate: z.string().max(10),
   propertyId: z.number().int().positive().nullable(),
   address: z.string().max(200).nullable().optional(),
-  homeValueCents: z.number().int().positive().nullable().optional(),
+  homeValueCents: handCents().positive().nullable().optional(),
 });
 
 export async function refreshHomeEstimate(homeAccountId: number) {
@@ -523,7 +504,7 @@ const overrideInput = z.object({
   quantity: z.number().finite().min(0, "Shares can't be negative").nullable(),
   cost: z
     .union([
-      z.object({ totalCents: z.number().int().min(0, "Cost basis can't be negative") }),
+      z.object({ totalCents: handCents().min(0, "Cost basis can't be negative") }),
       z.object({ perShare: z.number().finite().min(0, "Cost per share can't be negative") }),
     ])
     .nullable(),
@@ -563,14 +544,14 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Pick a date');
 const incomeInput = z
   .object({
     name: z.string().trim().min(1, 'Give it a name, such as My paycheck').max(80),
-    amountCents: z.number().int().positive('Enter the amount of each deposit').max(100_000_000_00),
+    amountCents: z.number().int().positive('Enter the amount of each deposit').max(MAX_AMOUNT_CENTS, AMOUNT_TOO_BIG),
     frequency: z.enum(INCOME_FREQUENCIES),
     startDate: isoDate,
     endDate: isoDate.nullable(),
     categoryId: z.number().int().positive().nullable(),
     enabled: z.boolean().optional(),
   })
-  .refine((v) => v.endDate === null || v.endDate >= v.startDate, { message: 'The end date must be on or after the first deposit' });
+  .refine((v) => endDateError(v.startDate, v.endDate) === null, { message: END_BEFORE_START, path: ['endDate'] });
 
 export async function addIncomeSource(input: z.infer<typeof incomeInput>) {
   return run(async () => createIncomeSource(await getDb(), incomeInput.parse(input)));
@@ -581,11 +562,14 @@ export async function editIncomeSource(sourceId: number, input: z.infer<typeof i
 }
 
 export async function toggleIncomeSource(sourceId: number, enabled: boolean) {
-  return run(async () => updateIncomeSource(await getDb(), id.parse(sourceId), { enabled: z.boolean().parse(enabled) }));
+  const user = await requireUser();
+  return run(async () => void (await setIncomeSourceEnabled(await getDb(), id.parse(sourceId), z.boolean().parse(enabled), user.id)));
 }
 
+/** Returns how many sources changed. */
 export async function toggleAllIncome(enabled: boolean) {
-  return run(async () => setAllIncomeSources(await getDb(), z.boolean().parse(enabled)));
+  const user = await requireUser();
+  return run(async () => setAllIncomeSources(await getDb(), z.boolean().parse(enabled), user.id));
 }
 
 export async function removeIncomeSource(sourceId: number) {
@@ -596,7 +580,7 @@ export async function removeIncomeSource(sourceId: number) {
 
 const manualEntryInput = z.object({
   kind: z.enum(['income', 'expense']),
-  amountCents: z.number().int().positive('Enter an amount above zero').max(100_000_000_00),
+  amountCents: z.number().int().positive('Enter an amount above zero').max(MAX_AMOUNT_CENTS, AMOUNT_TOO_BIG),
   date: isoDate,
   description: z.string().trim().min(1, 'Describe it, for example Bonus or Farmers market').max(120),
   accountId: z.number().int().nonnegative(),
@@ -604,14 +588,15 @@ const manualEntryInput = z.object({
   notes: z.string().max(500).nullable().optional(),
 });
 
-export async function addManualEntry(input: z.infer<typeof manualEntryInput>) {
+/** Saves a hand entry; one that looks like a second copy comes back as `duplicate` unless `confirmDuplicate`. */
+export async function addManualEntry(input: z.infer<typeof manualEntryInput>, confirmDuplicate = false) {
   const user = await requireUser();
   return run(async () => {
     const parsed = manualEntryInput.parse(input);
-    const transactionId = await addManualTransaction(await getDb(), parsed, user.id);
+    const saved = await saveManualEntry(await getDb(), parsed, user.id, confirmDuplicate === true);
     // A receipt still looking for its charge may be this cash purchase.
-    if (parsed.kind === 'expense') after(async () => void (await checkReceipts(await getDb())));
-    return transactionId;
+    if (saved.id !== null && parsed.kind === 'expense') after(async () => void (await checkReceipts(await getDb())));
+    return saved;
   });
 }
 
@@ -886,37 +871,7 @@ export async function disconnect(itemId: number) {
   return run(async () => disconnectItem(await getDb(), getPlaid(), id.parse(itemId)));
 }
 
-const cents = z.number().int().min(-1_000_000_000_00).max(1_000_000_000_00);
-const pctField = z.number().min(-50).max(100);
-const forecastPlan = z.object({
-  currentAge: z.number().int().min(0).max(120).nullable(),
-  retireAge: z.number().int().min(0).max(120),
-  years: z.number().int().min(1).max(80),
-  investReturnPct: pctField,
-  homeGrowthPct: pctField,
-  raisePct: pctField,
-  inflationPct: pctField,
-  retireSpendingPct: z.number().min(0).max(300),
-  jobIncomeCents: cents.nullable(),
-  otherIncomeCents: cents.nullable(),
-  spendingCents: cents.nullable(),
-  events: z
-    .array(
-      z.object({
-        id: z.string().max(40),
-        label: z.string().trim().min(1).max(80),
-        year: z.number().int().min(1900).max(2200),
-        kind: z.enum(['once', 'monthly']),
-        amountCents: cents,
-        endYear: z.number().int().min(1900).max(2200).nullable(),
-      }),
-    )
-    .max(50),
-});
-
-export async function saveForecast(plan: z.infer<typeof forecastPlan>) {
-  return run(async () => savePlan(await getDb(), forecastPlan.parse(plan)));
-}
+// The Forecast plan's actions are in actions-forecast.ts.
 
 /* ---------- Filling gaps from a report (another app's export) ---------- */
 
@@ -976,7 +931,7 @@ const statementRow = z.object({
   key: z.string().min(1).max(300),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   description: z.string().max(500),
-  rawCents: z.number().int().min(-1_000_000_000_00).max(1_000_000_000_00),
+  rawCents: handCents(),
   category: z.string().max(200),
 });
 /** A statement as `readStatementFile` returned it. */
@@ -990,7 +945,7 @@ const statementInput = z.object({
 });
 const statementOptions = z.object({
   chargesPositive: z.boolean().optional(),
-  balanceCents: z.number().int().min(0).max(1_000_000_000_00).nullable().optional(),
+  balanceCents: z.number().int().min(0).max(MAX_AMOUNT_CENTS, AMOUNT_TOO_BIG).nullable().optional(),
 });
 
 /**
@@ -1140,7 +1095,7 @@ const tallyChoices = z.object({
   targets: z.array(z.string().max(300)).max(20).optional(),
   exclude: z.array(z.string().max(40)).max(MAX_TARGETS).optional(),
   kind: z.enum(['income', 'expense']).optional(),
-  amountCents: z.number().int().positive('Enter an amount above zero').max(100_000_000_00).optional(),
+  amountCents: z.number().int().positive('Enter an amount above zero').max(MAX_AMOUNT_CENTS, AMOUNT_TOO_BIG).optional(),
   date: isoDate.optional(),
   description: z.string().trim().min(1, 'Describe it').max(120).optional(),
   accountId: z.number().int().nonnegative().optional(),
@@ -1148,11 +1103,16 @@ const tallyChoices = z.object({
   frequency: z.enum(INCOME_FREQUENCIES).optional(),
 });
 
-/** A sentence → cards to confirm. Changes nothing, so the page isn't refreshed. */
+/** A sentence → an answer (a question) or cards to confirm (a change). Changes nothing, so the page isn't refreshed. */
 export async function askTally(text: string) {
   const user = await requireUser();
   return ask('assistant', async () =>
-    askTallyFor(await getDb(), user.id, z.string().max(MAX_TEXT, 'That’s too long; try a shorter sentence').parse(text), geminiConfigured() ? geminiJson : null),
+    askAnything(await getDb(), user.id, z.string().max(MAX_TEXT, 'That’s too long; try a shorter sentence').parse(text), {
+      model: geminiConfigured() ? realAgentGemini() : null,
+      reader: geminiConfigured() ? geminiJson : null,
+      quotes: onceEach(defaultQuotes()),
+      name: user.name?.split(' ')[0] ?? null,
+    }),
   );
 }
 

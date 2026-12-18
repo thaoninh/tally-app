@@ -1,5 +1,6 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { useEffect, useState, useTransition } from 'react';
 import { useRouter } from 'next/navigation';
 import { buttonClass } from '@/components/ui';
@@ -26,7 +27,7 @@ export function SetupForm({ unlocked: startUnlocked, defaultName }: { unlocked: 
   const tryKey = (value: string) => {
     setError(null);
     start(async () => {
-      const result = await unlockSetup(value);
+      const result = await unlockSetup(value).catch(offline);
       if (result.ok) setUnlocked(true);
       else setError(result.error);
     });
@@ -52,7 +53,7 @@ export function SetupForm({ unlocked: startUnlocked, defaultName }: { unlocked: 
     event.preventDefault();
     setError(null);
     start(async () => {
-      const saved = await saveSetup({ appName, email, household, timeZone });
+      const saved = await saveSetup({ appName, email, household, timeZone }).catch(offline);
       if (!saved.ok) return setError(saved.error);
       const made = await auth.signUp.email({ email, password, name: name.trim() || email.split('@')[0]! });
       if (made.error) return setError(made.error.message ?? 'Could not create your account');

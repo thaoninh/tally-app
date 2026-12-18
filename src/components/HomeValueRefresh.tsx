@@ -1,5 +1,6 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { RefreshCw } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
@@ -18,7 +19,7 @@ export function HomeValueRefresh({ homeAccountId }: { homeAccountId: number }) {
         disabled={pending}
         onClick={() =>
           start(async () => {
-            const result = await refreshHomeEstimate(homeAccountId);
+            const result = await refreshHomeEstimate(homeAccountId).catch(offline);
             setNote(result.ok ? { text: result.data, error: false } : { text: result.error, error: true });
             router.refresh();
           })

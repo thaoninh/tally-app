@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { cookies } from 'next/headers';
 import { z } from 'zod';
 import { getDb } from '@/db';
-import { ICON_COLORS, ICON_STYLES } from '@/lib/app-icon';
+import { ICON_IMAGE_MAX, ICON_STYLES, isIconColor } from '@/lib/app-icon';
 import { cleanAppName, parseEmails, STEPS, type StepKey } from '@/lib/getting-started';
 import { householdChange } from '@/lib/household';
 import { isSetInEnvironment, saveAppConfig } from '@/server/app-config';
@@ -29,7 +29,9 @@ async function signedIn<T>(work: () => Promise<T>, { anyApp = false } = {}): Pro
     revalidatePath('/', 'layout');
     return { ok: true, data };
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Something went wrong';
+    // A ZodError's message is its issues as JSON; show the first one's words instead.
+    const message =
+      error instanceof z.ZodError ? (error.issues[0]?.message ?? 'Something went wrong') : error instanceof Error ? error.message : 'Something went wrong';
     await recordEvent(await getDb(), 'action', message).catch(() => console.error('Setup action failed', error));
     return { ok: false, error: message };
   }
@@ -143,9 +145,9 @@ export async function saveHousehold(text: string): Promise<ActionResult<{ emails
 const identityInput = z.object({
   name: z.string().max(60),
   style: z.enum(ICON_STYLES),
-  color: z.enum(ICON_COLORS.map((c) => c.key) as [string, ...string[]]),
-  /** A data: URL made in the browser (512×512 PNG); null keeps the saved one, '' removes it. */
-  image: z.string().max(700_000).nullable(),
+  color: z.string().max(20).refine(isIconColor, 'Pick one of the colors.'),
+  /** A data: URL made in the browser (up to 512×512, PNG or JPEG); null keeps the saved one, '' removes it. */
+  image: z.string().max(ICON_IMAGE_MAX, 'That picture is too big. Try a smaller one, or a screenshot of it.').nullable(),
 });
 
 /** Settings → Name and icon. */

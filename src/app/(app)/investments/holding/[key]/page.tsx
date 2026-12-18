@@ -10,7 +10,10 @@ import { institutionColor } from '@/lib/institutions';
 import { rangeStart } from '@/lib/performance';
 import { requireUser } from '@/server/auth';
 import { priceSourceNote } from '@/lib/live-prices';
-import { listLiveHoldings } from '@/server/quotes';
+import { listLiveHoldings, listWatchlist } from '@/server/quotes';
+import { myFeatures } from '@/server/features';
+import { normalizeSymbol } from '@/lib/quotes';
+import { WatchButton } from '@/components/WatchButton';
 import { listManualHoldings } from '@/server/manual-holdings';
 import { priceSeries, priceSymbol } from '@/server/prices';
 
@@ -20,12 +23,17 @@ const centsPrice = new Intl.NumberFormat('en-US', { style: 'currency', currency:
 
 /** One ticker (or a security with no ticker) across every account that holds it. */
 export default async function HoldingPage({ params, searchParams }: { params: Promise<{ key: string }>; searchParams: Promise<{ from?: string }> }) {
-  await requireUser();
+  const user = await requireUser();
   const [{ key: rawKey }, { from }] = await Promise.all([params, searchParams]);
   const key = decodeURIComponent(rawKey);
   const fromAccount = Number(from) > 0 ? Number(from) : null;
   const db = await getDb();
-  const [plaid, allManual] = await Promise.all([listLiveHoldings(db), listManualHoldings(db)]);
+  const [plaid, allManual, features, watched] = await Promise.all([
+    listLiveHoldings(db),
+    listManualHoldings(db),
+    myFeatures(),
+    listWatchlist(db, user.id),
+  ]);
   // Same rule as the Investments page: holdings you entered count only where the brokerage sends none.
   const reported = new Set(plaid.map((h) => h.accountId));
   const manual = allManual.filter((h) => !reported.has(h.accountId));
@@ -63,6 +71,9 @@ export default async function HoldingPage({ params, searchParams }: { params: Pr
   // What the brokerage last said, shown under the live price when they differ.
   const reportedBy = brokerage.find((h) => h.live && !h.isCash);
   const symbol = priceSymbol(ticker, matched[0]!.type, group.isCash);
+  // Add or remove it on your watchlist (Home's Investment watch), while that feature is on.
+  const watchSymbol = features.has('investmentWatch') && symbol ? normalizeSymbol(symbol) : null;
+  const watching = watchSymbol !== null && watched.some((w) => w.symbol === watchSymbol);
   const today = todayIso();
   const closes = symbol ? ((await priceSeries(db, [symbol], rangeStart('1Y', today))).get(symbol) ?? []) : [];
   const yearChange = closes.length > 1 ? closes.at(-1)!.close / closes[0]!.close - 1 : null;
@@ -116,6 +127,16 @@ export default async function HoldingPage({ params, searchParams }: { params: Pr
           {stat('Of your holdings', totalHeld > 0 ? `${Math.round((group.valueCents / totalHeld) * 100)}%` : '—')}
         </dl>
         {group.missingCost && <p className="mt-2 text-xs text-muted">Gain leaves out accounts that don&apos;t report a cost basis.</p>}
+        {watchSymbol && (
+          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line pt-3">
+            <WatchButton symbol={watchSymbol} watching={watching} />
+            {!features.has('agent') && (
+              <Link href="/#watchlist" className="flex min-h-11 items-center text-sm font-medium text-accent">
+                Your watchlist on Home →
+              </Link>
+            )}
+          </div>
+        )}
       </Card>
 
       {closes.length > 1 && (

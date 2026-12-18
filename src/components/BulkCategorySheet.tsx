@@ -1,5 +1,6 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { X } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, useTransition } from 'react';
@@ -37,7 +38,7 @@ export function BulkCategorySheet({
 
   const apply = (categoryId: number | null) =>
     start(async () => {
-      const result = await categorizeMany(ids, categoryId);
+      const result = await categorizeMany(ids, categoryId).catch(offline);
       if (!result.ok) return setMessage(result.error);
       router.refresh();
       onDone();
@@ -68,7 +69,14 @@ export function BulkCategorySheet({
             Files only the selected transactions; no rule is saved for their merchants. A charge split by a receipt goes back to one category.
           </p>
           {message && <p className="mb-3 text-sm text-neg" role="alert">{message}</p>}
-          <CategoryPicker categories={categories} selectedId={shared} amountCents={totalCents} onPick={apply} disabled={pending} />
+          <CategoryPicker
+            categories={categories}
+            selectedId={shared}
+            amountCents={totalCents}
+            mixed={transactions.some((t) => t.amountCents > 0) && transactions.some((t) => t.amountCents < 0)}
+            onPick={apply}
+            disabled={pending}
+          />
         </div>
         <div className="pb-safe-pad flex justify-end gap-2 border-t border-line p-4">
           <button type="button" disabled={pending} onClick={() => apply(null)} className={buttonClass.ghost}>

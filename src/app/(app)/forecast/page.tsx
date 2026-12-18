@@ -13,11 +13,11 @@ export default async function ForecastPage() {
   await requireUser();
   if (!(await myFeatures()).has('forecast')) return <FeatureOff feature="forecast" />;
   const db = await getDb();
-  const [{ averagedMonths, ...start }, plan] = await Promise.all([forecastStart(db, todayIso()), getPlan(db)]);
+  const [{ averagedMonths, averaged, basis, ...start }, plan] = await Promise.all([forecastStart(db, todayIso()), getPlan(db)]);
   return (
     <>
       <PageHeader title="Forecast" subtitle="Where your net worth is heading, and what life events would change" />
-      <Forecast start={start} saved={plan} averagedMonths={averagedMonths} />
+      <Forecast start={start} saved={plan} averagedMonths={averagedMonths} averaged={averaged} basis={basis} />
     </>
   );
 }

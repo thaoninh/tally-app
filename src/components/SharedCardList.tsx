@@ -1,5 +1,6 @@
 'use client';
 
+import { offline } from '@/lib/friendly-error';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState, useTransition } from 'react';
@@ -13,7 +14,7 @@ export function SharedListRefresh() {
   const [message, setMessage] = useState<{ text: string; bad: boolean } | null>(null);
   const go = () =>
     start(async () => {
-      const result = await refreshSharedCardList();
+      const result = await refreshSharedCardList().catch(offline);
       setMessage(result.ok ? { text: result.data, bad: false } : { text: result.error, bad: true });
       router.refresh();
     });

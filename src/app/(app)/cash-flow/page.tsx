@@ -4,15 +4,22 @@ import { CashFlowChart, type MonthBar } from '@/components/Charts';
 import { CashFlowAdvice } from '@/components/CashFlowAdvice';
 import { CashFlowInsights } from '@/components/CashFlowInsights';
 import { Card, Empty, Money, PageHeader } from '@/components/ui';
+import { ParamNote } from '@/components/ParamNote';
 import { getDb } from '@/db';
 import type { Area } from '@/db/schema';
 import { categoryLabel, propertiesOf } from '@/lib/categories';
-import { AREA_COLORS, FLAG_COLORS, money, todayIso } from '@/lib/format';
-import { monthPeriod, shiftMonth, trailingMonths, yearPeriod, type Period } from '@/lib/periods';
+import { amountTone, AREA_COLORS, money, signedMoney, todayIso } from '@/lib/format';
+import { monthPeriod, periodFromParams, shiftMonth, trailingMonths, type Period } from '@/lib/periods';
 import { cashFlowInsights } from '@/lib/cashflow-insights';
-import { byCategory, summarize } from '@/lib/summary';
+import { actualBasis } from '@/lib/basis';
+import { FIXED_COSTS_DEFINITION } from '@/lib/fixed-costs';
+import { parseReportQuery, reportDetailHref } from '@/lib/report';
+import { areaTiles, byCategory, subsetTiles, summarize } from '@/lib/summary';
+import type { TileKey } from '@/lib/tiles';
 import { requireUser } from '@/server/auth';
-import { flows, listAccounts, listCategories, type CategoryRow, type FlowRow } from '@/server/data';
+import { flows, listAccounts, listCategories, scheduledTransactions, type CategoryRow, type FlowRow } from '@/server/data';
+import { scheduledLines } from '@/lib/scheduled';
+import { ScheduledRows } from '@/components/ScheduledRows';
 import { listMortgages } from '@/server/loans';
 
 export const metadata = { title: 'Cash flow' };
@@ -41,7 +48,7 @@ function CategoryLines({
   period: Period;
   color: string;
   emptyText: string;
-  /** Show just the type name (the property is already the heading). */
+  /** Show just the type name (the property is already the heading); its money in and out carry their signs. */
   typeOnly?: boolean;
 }) {
   const lines = byCategory(rows)
@@ -61,12 +68,13 @@ function CategoryLines({
         return (
           <li key={String(line.categoryId)}>
             <Link href={href} className="block rounded-xl px-2 py-2 transition hover:bg-surface-2">
-              <span className="flex items-center justify-between gap-3 text-sm">
-                <span className="truncate">
+              {/* Full names on up to two lines on a phone (polish 2026-12-18 C5); the amount stays on one. */}
+              <span className="flex items-start justify-between gap-3 text-sm">
+                <span className="min-w-0 break-words">
                   <span aria-hidden>{category?.emoji ?? '❔'}</span>{' '}
                   {category ? (typeOnly ? category.name : categoryLabel(category, categories)) : 'Needs a category'}
                 </span>
-                <Money cents={line.cents} className="font-medium" />
+                <Money cents={line.cents} signed={typeOnly} colored={typeOnly} className="shrink-0 whitespace-nowrap font-medium" />
               </span>
               <span className="mt-1.5 block h-1.5 rounded-full bg-surface-2">
                 <span className="block h-1.5 rounded-full" style={{ width: `${Math.max(2, (Math.abs(line.cents) / max) * 100)}%`, background: color }} />
@@ -83,25 +91,26 @@ export default async function CashFlowPage({ searchParams }: { searchParams: Pro
   await requireUser();
   const params = await searchParams;
   const thisMonth = todayIso().slice(0, 7);
-  const yearMode = Boolean(params.y);
-  const month = /^\d{4}-\d{2}$/.test(params.m ?? '') ? params.m! : thisMonth;
-  const year = Number(params.y) || Number(thisMonth.slice(0, 4));
-  const period = yearMode ? yearPeriod(year) : monthPeriod(month);
+  // One shared reader for ?m= and ?y=: a month that doesn't exist shows this month with a note.
+  const { yearMode, month, year, period, note } = periodFromParams(params, thisMonth);
   const chartMonths = yearMode
     ? Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`).filter((m, i) => i === 0 || m <= thisMonth)
     : trailingMonths(month, 12);
 
   const db = await getDb();
-  const [rows, chartRows, categoryList, accounts, mortgages] = await Promise.all([
-    flows(db, period.from, period.to),
-    flows(db, `${chartMonths[0]}-01`, monthPeriod(chartMonths.at(-1)!).to),
+  const today = todayIso();
+  const [rows, chartRows, categoryList, accounts, mortgages, later] = await Promise.all([
+    flows(db, period.from, period.to, today),
+    flows(db, `${chartMonths[0]}-01`, monthPeriod(chartMonths.at(-1)!).to, today),
     listCategories(db),
     listAccounts(db),
     listMortgages(db),
+    scheduledTransactions(db, period.from, period.to, today),
   ]);
   const categories = new Map(categoryList.map((c) => [c.id, c]));
   const properties = propertiesOf(categoryList);
   const s = summarize(rows);
+  const basis = actualBasis(period, today);
   const insights = cashFlowInsights(rows);
   const pick = (kind: 'income' | 'expense', area: Area) => rows.filter((r) => r.kind === kind && r.area === area);
 
@@ -148,18 +157,42 @@ export default async function CashFlowPage({ searchParams }: { searchParams: Pro
     return cents > 0 ? `Includes ${money(cents)} you entered on the Income tab` : undefined;
   };
   const withNote = (...notes: (string | undefined)[]) => notes.filter(Boolean).join(' · ') || undefined;
-  const tiles = [
-    { t: 'job', label: 'Job income', flow: 'in', cents: s.job, color: AREA_COLORS.job, note: incomeNote('job') },
-    { t: 'rental', label: 'Business investment, net', flow: 'net', cents: s.rentalNet, color: AREA_COLORS.rental, note: withNote(`${money(s.rentalIncome)} income − ${money(s.rentalCosts)} costs`, mortgageNote('rental'), incomeNote('rental')) },
-    { t: 'benefits', label: 'Card benefits', flow: 'in', cents: s.benefits, color: AREA_COLORS.card_benefit },
-    { t: 'business', label: 'Business expenses', flow: 'out', cents: s.business, color: AREA_COLORS.business, note: withNote(s.businessIncome ? `Business income ${money(s.businessIncome)}` : undefined, incomeNote('business')) },
-    { t: 'personal', label: 'Personal spending', flow: 'out', cents: s.personal, color: AREA_COLORS.personal, note: mortgageNote('personal') },
-  ];
+  // The area tiles are Home's month lines (`areaTiles`): every kind of money in and out, so they add up
+  // to Left over. Money out shows as a positive amount on a red tile; the net tile keeps its sign.
+  const notes: Partial<Record<TileKey, string | undefined>> = {
+    job: withNote(basis, incomeNote('job')),
+    rental: withNote(`${money(s.rentalIncome)} income − ${money(s.rentalCosts)} costs`, mortgageNote('rental'), incomeNote('rental')),
+    'business-income': incomeNote('business'),
+    'other-income': incomeNote('personal'),
+    personal: mortgageNote('personal'),
+  };
+  // Signed, as on Home: money in +$ (green), money out -$ (plain), so the tiles read as a sum.
+  const tiles = areaTiles(s).map((l) => ({ t: l.tile, label: l.label, cents: l.cents, note: notes[l.tile] }));
   const share = (cents: number) => (s.spending > 0 ? `${Math.round((cents / s.spending) * 100)}% of spending` : undefined);
-  const flagTiles = [
-    { t: 'fixed', label: 'Fixed costs', flow: 'out', cents: s.fixed, color: FLAG_COLORS.fixed, note: withNote(`Variable ${money(s.spending - s.fixed)} · ${share(s.fixed) ?? 'no spending'}`, mortgageNote()) },
-    { t: 'recurring', label: 'Recurring expenses', flow: 'out', cents: s.recurring, color: FLAG_COLORS.recurring, note: withNote(share(s.recurring), mortgageNote()) },
+  // Fixed and recurring costs are part of the spending above, not more of it (polish 2026-12-18 A2):
+  // they sit apart, under "Of which", and say they're already counted.
+  const ofWhich = subsetTiles(s).map((l) =>
+    l.tile === 'fixed'
+      ? {
+          t: l.tile,
+          label: l.label,
+          cents: l.cents,
+          color: l.color,
+          title: `${FIXED_COSTS_DEFINITION}.`,
+          note: withNote(`Variable ${money(s.spending - s.fixed)} · ${share(s.fixed) ?? 'no spending'}`, mortgageNote(), l.alsoRecurring ? 'Also all your recurring costs' : undefined),
+        }
+      : { t: l.tile, label: l.label, cents: l.cents, color: l.color, title: 'Costs marked as repeating on a schedule, plus estimated mortgage payments.', note: withNote(share(s.recurring), mortgageNote()) },
+  );
+  // The three numbers that matter most, first (QA finding 24). Each opens the rows behind it. Signed
+  // like Home's month card: in +, out −, and Left over red with its minus sign when it's below zero.
+  const reportQuery = parseReportQuery({ range: 'custom', from: period.from, to: period.to < today ? period.to : today }, today);
+  const lead = [
+    { label: 'Income', cents: s.income, href: reportDetailHref(reportQuery, 'income') },
+    { label: 'Spending', cents: -s.spending, href: reportDetailHref(reportQuery, 'expense') },
+    { label: 'Left over', cents: s.net, warn: true, href: `/reports?range=custom&from=${reportQuery.from}&to=${reportQuery.to}` },
   ];
+  const leadBorder = (cents: number, warn = false) => (cents === 0 ? 'var(--line)' : cents > 0 ? 'var(--pos)' : warn ? 'var(--neg)' : 'var(--ink)');
+  const detailHref = (t: string) => `/cash-flow/detail?t=${t}&${yearMode ? `y=${year}` : `m=${month}`}`;
 
   return (
     <>
@@ -177,65 +210,118 @@ export default async function CashFlowPage({ searchParams }: { searchParams: Pro
           </div>
         }
       />
+      <ParamNote note={note} />
 
       <div className="mb-4 flex items-center justify-between">
         <Link href={prev} aria-label="Previous" className="rounded-xl p-2 text-muted hover:bg-surface"><ChevronLeft className="size-5" /></Link>
-        <h2 className="text-lg font-semibold">{period.label}</h2>
+        <div className="text-center">
+          <h2 className="text-lg font-semibold">{period.label}</h2>
+          <p className="text-xs text-muted" data-testid="period-basis">{basis}</p>
+        </div>
         {atEnd ? <span className="size-9" /> : <Link href={next} aria-label="Next" className="rounded-xl p-2 text-muted hover:bg-surface"><ChevronRight className="size-5" /></Link>}
       </div>
 
-      <div className="mb-4 grid grid-cols-[repeat(auto-fit,minmax(10.5rem,1fr))] gap-3">
-        {[...tiles, ...flagTiles].map((t) => {
-          // Money in is green, money out is red, and a net is green or red by its sign. Zero stays neutral.
-          const direction = t.flow === 'net' ? (t.cents < 0 ? 'out' : 'in') : t.flow;
-          const tone = t.cents === 0 ? 'zero' : direction;
-          const toneStyle = {
-            in: { background: 'color-mix(in srgb, var(--pos) 10%, var(--surface))', borderTopColor: 'var(--pos)' },
-            out: { background: 'color-mix(in srgb, var(--neg) 10%, var(--surface))', borderTopColor: 'var(--neg)' },
-            zero: { borderTopColor: 'var(--line)' },
-          }[tone];
-          const link = (
+      <div className="mb-3 grid grid-cols-3 gap-2 sm:gap-3">
+        {lead.map((l) => (
+          <Link
+            key={l.label}
+            href={l.href}
+            aria-label={`${l.label}: ${signedMoney(l.cents)}${l.warn && l.cents < 0 ? ', overspent' : ''}. See how this was calculated`}
+            className="card block min-w-0 border-t-4 px-2 py-2.5 transition hover:shadow-md sm:p-4"
+            style={{ borderTopColor: leadBorder(l.cents, l.warn) }}
+          >
+            <p className="truncate text-xs font-medium text-muted">{l.label}</p>
+            {/* The whole amount, never "-$9,726…" (QA 2026-12-18): on a phone the size follows the
+                screen's width so three tiles of "-$9,999.99" fit side by side down to 320px. */}
+            <p className={`num mt-0.5 whitespace-nowrap text-[length:min(1rem,3.75vw)] font-bold tracking-tight sm:text-2xl sm:tracking-normal ${amountTone(l.cents, { warn: l.warn })}`} data-testid={`lead-${l.label}`}>
+              {signedMoney(l.cents, { hero: true })}
+            </p>
+            {l.warn && l.cents < 0 && <p className="truncate text-[11px] font-medium text-neg">Overspent</p>}
+          </Link>
+        ))}
+      </div>
+
+      <ScheduledRows lines={scheduledLines(later)} className="card mb-3 p-3" />
+
+      {/* The area tiles add up to Left over (`areaTiles`); cards with nothing in this period are left out. */}
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(10.5rem,1fr))] sm:gap-3" data-testid="area-tiles">
+        {tiles.map((t) => {
+          const direction = t.cents > 0 ? 'in' : 'out';
+          return (
             <Link
-              key={t.label}
-              href={`/cash-flow/detail?t=${t.t}&${yearMode ? `y=${year}` : `m=${month}`}`}
-              aria-label={`${t.label}, money ${direction}: see the transactions`}
+              key={t.t}
+              href={detailHref(t.t)}
+              aria-label={`${t.label}: ${signedMoney(t.cents)}, money ${direction}. See the transactions`}
               className="card group block h-full border-t-4 p-3 transition hover:shadow-md sm:p-4"
-              style={toneStyle}
+              style={
+                direction === 'in'
+                  ? { background: 'color-mix(in srgb, var(--pos) 10%, var(--surface))', borderTopColor: 'var(--pos)' }
+                  : { borderTopColor: 'var(--muted)' }
+              }
             >
-              <p className="flex items-center justify-between gap-1 text-xs font-medium text-muted">
-                <span className="flex items-center gap-1">
-                  {direction === 'in' ? <ArrowDownLeft className="size-3.5 shrink-0 text-pos" aria-hidden /> : <ArrowUpRight className="size-3.5 shrink-0 text-neg" aria-hidden />}
-                  {t.label}
+              <p className="flex items-start justify-between gap-1 text-xs font-medium text-muted">
+                <span className="flex min-w-0 items-start gap-1">
+                  {direction === 'in' ? (
+                    <ArrowDownLeft className="mt-px size-3.5 shrink-0 text-pos" aria-hidden />
+                  ) : (
+                    <ArrowUpRight className="mt-px size-3.5 shrink-0" aria-hidden />
+                  )}
+                  <span className="break-words">{t.label}</span>
                 </span>
                 <ChevronRight className="size-3.5 shrink-0 opacity-50 transition group-hover:opacity-100" aria-hidden />
               </p>
-              <p
-                className={`num mt-1 whitespace-nowrap text-lg font-bold sm:text-xl ${tone === 'in' ? 'text-pos' : tone === 'out' ? 'text-neg' : ''}`}
-                data-testid={`tile-${t.label}`}
-              >
-                {money(t.cents)}
+              <p className={`num mt-1 whitespace-nowrap text-base font-bold sm:text-xl ${amountTone(t.cents)}`} data-testid={`tile-${t.label}`}>
+                {signedMoney(t.cents)}
               </p>
               {t.note && <p className="mt-0.5 text-[11px] leading-tight text-muted">{t.note}</p>}
             </Link>
           );
-          // The star is a button, so it sits beside the tile's link rather than inside it.
-          return t.t === 'fixed' ? (
-            <div key={t.label} className="relative">
-              {link}
-              <CashFlowAdvice periodKey={period.key} label={period.label} />
-            </div>
-          ) : (
-            link
-          );
         })}
       </div>
+      {tiles.length > 0 && (
+        <p className="mb-4 mt-2 flex flex-wrap justify-end gap-x-1 px-1 text-xs text-muted" data-testid="tiles-sum">
+          These add up to Left over: <Money cents={s.net} signed colored warn className="font-semibold" />
+        </p>
+      )}
+
+      {ofWhich.length > 0 && (
+        <section aria-labelledby="of-which" className="mb-4 rounded-2xl border border-dashed border-line p-2 sm:p-3" data-testid="of-which">
+          <h3 id="of-which" className="mb-2 px-1 text-xs text-muted">
+            <span className="font-semibold uppercase tracking-wide">Of which</span> · part of the money out above, already counted. Don’t add these.
+          </h3>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(10.5rem,1fr))] sm:gap-3">
+            {ofWhich.map((t) => (
+              // The star is a button, so it sits beside the tile's link rather than inside it.
+              <div key={t.t} className="relative">
+                <Link
+                  href={detailHref(t.t)}
+                  aria-label={`${t.label}: ${signedMoney(t.cents)}, part of the money out above and already counted in it, so don’t add it. See the transactions`}
+                  title={t.title}
+                  className="group block h-full rounded-2xl border-l-4 bg-surface-2 p-3 transition hover:shadow-md sm:p-4"
+                  style={{ borderLeftColor: t.color }}
+                >
+                  <p className="flex items-start justify-between gap-1 text-xs font-medium text-muted">
+                    <span className="break-words">{t.label}</span>
+                    <ChevronRight className="size-3.5 shrink-0 opacity-50 transition group-hover:opacity-100" aria-hidden />
+                  </p>
+                  <p className={`num mt-1 whitespace-nowrap text-base font-bold sm:text-xl ${amountTone(t.cents)}`} data-testid={`tile-${t.label}`}>
+                    {signedMoney(t.cents)}
+                  </p>
+                  {t.note && <p className="mt-0.5 text-[11px] leading-tight text-muted">{t.note}</p>}
+                </Link>
+                {t.t === 'fixed' && <CashFlowAdvice periodKey={period.key} label={period.label} />}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       <CashFlowInsights insights={insights} categories={categories} period={period} />
 
       <Card title={yearMode ? `${year} by month` : 'Last 12 months'} className="mb-4">
         <p className="mb-3 text-sm">
-          In <Money cents={s.income} className="font-semibold text-pos" /> · Out <Money cents={s.spending} className="font-semibold" /> · Left over{' '}
-          <Money cents={s.net} className={`font-semibold ${s.net < 0 ? 'text-neg' : 'text-pos'}`} />
+          In <Money cents={s.income} signed colored className="font-semibold" /> · Out <Money cents={-s.spending} signed colored className="font-semibold" /> · Left over{' '}
+          <Money cents={s.net} signed colored warn className="font-semibold" />
           <span className="text-muted"> ({period.label})</span>
         </p>
         <CashFlowChart data={chart} series={SERIES} />
@@ -292,7 +378,8 @@ export default async function CashFlowPage({ searchParams }: { searchParams: Pro
           </p>
         </Card>
 
-        <Card title="Business investment" action={<Money cents={s.rentalNet} className={`font-semibold ${s.rentalNet < 0 ? 'text-neg' : ''}`} />}>
+        {/* Money in and out together, so every amount carries its sign: in +$ green, out -$ plain (polish 2026-12-18 A3). */}
+        <Card title="Business investment" action={<Money cents={s.rentalNet} signed colored className="font-semibold" />}>
           {properties.length === 0 && <Empty>No investment properties yet. Add one in Settings.</Empty>}
           <div className="space-y-5">
             {properties.map((p) => {
@@ -302,11 +389,11 @@ export default async function CashFlowPage({ searchParams }: { searchParams: Pro
               const costs = rowsFor('expense').reduce((sum, r) => sum + r.cents, 0);
               return (
                 <div key={p.id}>
-                  <p className="mb-2 flex items-center justify-between px-2 text-sm font-semibold">
-                    <span>
+                  <p className="mb-2 flex items-start justify-between gap-3 px-2 text-sm font-semibold">
+                    <span className="min-w-0 break-words">
                       <span aria-hidden>{p.emoji}</span> {p.name}
                     </span>
-                    <Money cents={income - costs} className={income - costs < 0 ? 'text-neg' : ''} />
+                    <Money cents={income - costs} signed colored className="shrink-0 whitespace-nowrap" />
                   </p>
                   {mortgages
                     .filter((m) => m.propertyId === p.id)
@@ -324,9 +411,9 @@ export default async function CashFlowPage({ searchParams }: { searchParams: Pro
                       </p>
                     ))}
                   <div className="mb-2 grid grid-cols-3 gap-2 text-center">
-                    <div className="rounded-xl bg-surface-2 p-2"><p className="text-xs text-muted">Income</p><Money cents={income} className="font-semibold text-pos" /></div>
-                    <div className="rounded-xl bg-surface-2 p-2"><p className="text-xs text-muted">Costs</p><Money cents={costs} className="font-semibold" /></div>
-                    <div className="rounded-xl bg-surface-2 p-2"><p className="text-xs text-muted">Net</p><Money cents={income - costs} className={`font-semibold ${income - costs < 0 ? 'text-neg' : ''}`} /></div>
+                    <div className="rounded-xl bg-surface-2 p-2"><p className="text-xs text-muted">Income</p><Money cents={income} signed colored className="font-semibold" /></div>
+                    <div className="rounded-xl bg-surface-2 p-2"><p className="text-xs text-muted">Costs</p><Money cents={-costs} signed colored className="font-semibold" /></div>
+                    <div className="rounded-xl bg-surface-2 p-2"><p className="text-xs text-muted">Net</p><Money cents={income - costs} signed colored className="font-semibold" /></div>
                   </div>
                   <CategoryLines
                     rows={[...rowsFor('income'), ...rowsFor('expense').map((r) => ({ ...r, cents: -r.cents }))]}

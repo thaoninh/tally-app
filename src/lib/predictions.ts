@@ -14,7 +14,8 @@ export type HistoryRow = {
   recurring: boolean;
 };
 
-export type Cadence = 'weekly' | 'biweekly' | 'monthly' | 'quarterly' | 'yearly';
+/** 'semimonthly' (the 15th and the last day) only comes from income you entered; history is never read as it. 'once' is an expected item added by hand on Upcoming. */
+export type Cadence = 'once' | 'weekly' | 'biweekly' | 'semimonthly' | 'monthly' | 'quarterly' | 'yearly';
 
 export type Prediction = {
   /** Names the series, for "will no longer happen": "out:netflix", "mortgage:12". */
@@ -26,11 +27,20 @@ export type Prediction = {
   /** The amount changes from time to time, so this is a typical one. */
   approximate: boolean;
   cadence: Cadence;
-  source: 'history' | 'mortgage' | 'income';
+  /** 'expected': a bill or income you added on Upcoming (QA 2026-12-17 #20). */
+  source: 'history' | 'mortgage' | 'income' | 'expected';
   accountName: string | null;
   /** The last time it happened (history only). */
   lastDate: string | null;
+  /**
+   * The day it is scheduled for, when that differs from `date` (an overdue one is shown today).
+   * "Paid" marks are saved against this day, so the mark still fits tomorrow.
+   */
+  due?: string;
 };
+
+/** The day a prediction is scheduled for (the key of a "Paid" mark). */
+export const dueOf = (p: Pick<Prediction, 'date' | 'due'>) => p.due ?? p.date;
 
 const DAY = 86_400_000;
 const toTime = (iso: string) => Date.parse(`${iso}T00:00:00Z`);
@@ -57,7 +67,7 @@ export function seriesName(row: { merchant: string | null; name: string }): stri
 export const seriesKey = (row: { merchant: string | null; name: string; amountCents: number }) =>
   `${row.amountCents < 0 ? 'out' : 'in'}:${seriesName(row)}`;
 
-const CADENCES: { cadence: Cadence; days: number; slack: number }[] = [
+const CADENCES: { cadence: Exclude<Cadence, 'once'>; days: number; slack: number }[] = [
   { cadence: 'weekly', days: 7, slack: 1 },
   { cadence: 'biweekly', days: 14, slack: 2 },
   { cadence: 'monthly', days: 30, slack: 4 },
@@ -66,7 +76,7 @@ const CADENCES: { cadence: Cadence; days: number; slack: number }[] = [
 ];
 
 /** How many times it must have happened before Tally trusts the schedule. */
-const MIN_COUNT: Record<Cadence, number> = { weekly: 4, biweekly: 3, monthly: 3, quarterly: 2, yearly: 2 };
+const MIN_COUNT: Record<Exclude<Cadence, 'once'>, number> = { weekly: 4, biweekly: 3, semimonthly: 3, monthly: 3, quarterly: 2, yearly: 2 };
 
 /** The same day of the month in a later month, kept inside short months (the 31st → the 30th). */
 function addMonths(iso: string, months: number, day: number): string {
@@ -76,7 +86,7 @@ function addMonths(iso: string, months: number, day: number): string {
   return toIso(Date.UTC(y, m, Math.min(day, last)));
 }
 
-type Schedule = { cadence: Cadence; next: (from: string) => string; slack: number };
+type Schedule = { cadence: Exclude<Cadence, 'once'>; next: (from: string) => string; slack: number };
 
 function scheduleOf(dates: string[], recurring: boolean): Schedule | null {
   const gaps = dates.slice(1).map((d, i) => daysBetween(dates[i]!, d));
@@ -158,6 +168,7 @@ export function predictFromHistory(
         source: 'history',
         accountName: last.accountName,
         lastDate: last.date,
+        ...(next < from && { due: next }),
       });
       next = schedule.next(next);
     }
@@ -211,4 +222,58 @@ export function withIncome(predictions: Prediction[], dues: IncomeDue[], stopped
     out.push({ key: due.key, label: due.label, date: due.date, amountCents: due.cents, approximate: false, cadence: due.cadence, source: 'income', accountName: null, lastDate: null });
   }
   return out.sort((a, b) => a.date.localeCompare(b.date) || a.amountCents - b.amountCents);
+}
+
+export type ExpectedItem = { id: number; label: string; amountCents: number; date: string; repeat: 'none' | 'monthly' };
+
+/** How long a bill you added stays listed (as due today) after its date, until you mark it paid. */
+export const EXPECTED_GRACE_DAYS = 7;
+
+export const expectedKey = (id: number) => `expected:${id}`;
+
+/**
+ * The bills and income you added on Upcoming (QA 2026-12-17 #20) that fall from `from` through
+ * `to`: once on their date, or on the same day every month (kept inside short months). One whose
+ * date passed less than `EXPECTED_GRACE_DAYS` ago is still listed, as due today, until it is
+ * marked paid.
+ */
+export function expectedPredictions(items: ExpectedItem[], from: string, to: string): Prediction[] {
+  const earliest = addDays(from, -EXPECTED_GRACE_DAYS);
+  const out: Prediction[] = [];
+  for (const item of items) {
+    const day = Number(item.date.slice(8, 10));
+    const dates: string[] = [];
+    if (item.repeat === 'none') dates.push(item.date);
+    else for (let m = 0, d = item.date; d <= to && m < 1200; m += 1, d = addMonths(item.date, m, day)) dates.push(d);
+    for (const d of dates) {
+      if (d < earliest || d > to) continue;
+      out.push({
+        key: expectedKey(item.id),
+        label: item.label,
+        date: d < from ? from : d,
+        amountCents: item.amountCents,
+        approximate: false,
+        cadence: item.repeat === 'monthly' ? 'monthly' : 'once',
+        source: 'expected',
+        accountName: null,
+        lastDate: null,
+        ...(d < from && { due: d }),
+      });
+    }
+  }
+  return out;
+}
+
+/** `key|due` for a "Paid" mark. */
+export const paidMark = (key: string, due: string) => `${key}|${due}`;
+
+/**
+ * Leaves out the expected payments marked paid or received (QA 2026-12-17 #20), and adds the
+ * bills you entered, in date order. Applied last, after mortgages and income are matched against
+ * history, so marking one paid never brings back a duplicate.
+ */
+export function withExpectedAndPaid(predictions: Prediction[], expected: Prediction[], paid: ReadonlySet<string>): Prediction[] {
+  return [...predictions, ...expected]
+    .filter((p) => !paid.has(paidMark(p.key, dueOf(p))))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.amountCents - b.amountCents);
 }
