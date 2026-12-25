@@ -18,6 +18,7 @@ import { monthLines, summarize } from '@/lib/summary';
 import { scheduledLines } from '@/lib/scheduled';
 import { ScheduledRows } from '@/components/ScheduledRows';
 import { netWorthOf } from '@/lib/net-worth';
+import { changeLine, changeSince } from '@/lib/net-worth-change';
 import { requireUser } from '@/server/auth';
 import {
   flows,
@@ -26,6 +27,7 @@ import {
   listConnections,
   listTransactions,
   netWorthByMonth,
+  netWorthChange,
   reviewCount,
   scheduledTransactions,
 } from '@/server/data';
@@ -93,6 +95,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   refreshIfStale(db, connections);
 
   const { netWorthCents: netWorth, assetsCents: assets, debtsCents: debts } = netWorthOf(accounts);
+  const change = await netWorthChange(db, accounts, changeSince(today), today);
   const s = summarize(rows);
   const lastSync = connections.reduce<Date | null>((latest, c) => (c.lastSyncedAt && (!latest || c.lastSyncedAt > latest) ? c.lastSyncedAt : latest), null);
   const first = user.name?.split(' ')[0];
@@ -154,7 +157,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
         <Link
-          href="/accounts"
+          href={change ? '/accounts#net-worth-change' : '/accounts'}
           className="relative overflow-hidden rounded-2xl hero-card p-4 text-white shadow-lg shadow-black/10 transition hover:shadow-xl sm:p-5 lg:col-span-3"
         >
           <span className="pointer-events-none absolute -right-16 -top-16 size-48 rounded-full bg-white/10" aria-hidden />
@@ -165,6 +168,12 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
             <span className="rounded-full bg-white/15 px-2.5 py-0.5">{heroMoney(assets)} assets</span>
             <span className="rounded-full bg-white/15 px-2.5 py-0.5">{heroMoney(-debts)} owed</span>
           </p>
+          {change && (
+            <p className="relative mt-2 flex min-h-6 items-center gap-1 text-sm text-white/90" data-testid="net-worth-change">
+              <span><span className="num font-semibold">{changeLine(change)}</span> · See what changed</span>
+              <ArrowRight className="size-4 shrink-0" aria-hidden />
+            </p>
+          )}
           <div className="relative mt-3">
             <NetWorthChart points={history} onColor />
           </div>

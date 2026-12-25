@@ -1,10 +1,12 @@
 import type { Db } from '@/db';
 import { categoryLabel } from '@/lib/categories';
 import { cashFlowInsights } from '@/lib/cashflow-insights';
-import { money, monthLabel, shortDate, timeAgo } from '@/lib/format';
+import { money, monthLabel, shortDate, signedMoney, timeAgo } from '@/lib/format';
 import { incomeDates, FREQUENCY_LABELS } from '@/lib/income';
 import { investmentTotals } from '@/lib/investment-totals';
+import { pickerLabels } from '@/lib/account-names';
 import { balanceSheetOf, netWorthStatement, type SheetKind } from '@/lib/net-worth';
+import { changeLine, changeSince } from '@/lib/net-worth-change';
 import { holdingsReturn, rangeStart, seriesReturn } from '@/lib/performance';
 import { addDays, monthPeriod, shiftMonth, yearPeriod, type Period } from '@/lib/periods';
 import { summarize } from '@/lib/summary';
@@ -16,7 +18,7 @@ import { FEATURES, type FeatureKey } from '@/lib/features';
 import { askTally, type Card, type Reader } from '../assistant';
 import { AiFailure } from '../ai';
 import { CHANGE_NOT_READ } from '@/lib/assistant/retry';
-import { flows, listAccounts, listCategories, listConnections, listTransactions, netWorthByMonth } from '../data';
+import { flows, listAccounts, listCategories, listConnections, listTransactions, netWorthByMonth, netWorthChange } from '../data';
 import { forecastStart } from '../forecast';
 import { listIncomeSources } from '../income';
 import { listMortgages } from '../loans';
@@ -301,13 +303,23 @@ const upcoming: AgentTool = {
 
 const netWorth: AgentTool = {
   name: 'net_worth',
-  description: 'Net worth: assets minus liabilities from every visible account, by kind, and the last 12 months’ trend. Use for net worth, assets, debts, liabilities.',
+  description: 'Net worth: assets minus liabilities from every visible account, by kind, the last 12 months’ trend, and which accounts moved it in the last 30 days. Use for net worth, why it rose or dropped, assets, debts, liabilities.',
   step: () => 'Adding up your accounts',
   async run({ db, today }) {
     const [accounts, history] = await Promise.all([listAccounts(db), netWorthByMonth(db, 12)]);
     // One breakdown for every answer (QA 2026-12-18), gross: homes at value, mortgages owed.
     const sheet = balanceSheetOf(accounts);
     const statement = netWorthStatement(sheet, today);
+    // Which accounts moved it (bug #40): the same lines as Accounts → What changed.
+    const change = await netWorthChange(db, accounts, changeSince(today), today);
+    const labels = pickerLabels(accounts);
+    const movers = (change?.accounts ?? []).slice(0, 5).map((c) => ({
+      account: labels.get(c.accountId)!,
+      change: signedMoney(c.changeCents),
+      biggestMove: `${signedMoney(c.biggest.cents)} on ${shortDate(c.biggest.date)}`,
+      ...(c.addedOn && { note: `New to Tally on ${shortDate(c.addedOn)}` }),
+    }));
+    const moved = change && movers.length ? `${changeLine(change)}. Biggest: ${movers.slice(0, 3).map((m) => `${m.account} ${m.change}`).join(', ')}.` : '';
     const yearAgo = history[0]?.cents;
     const trend = yearAgo !== undefined && history.length > 1 ? `Net worth is ${sheet.netWorthCents >= yearAgo ? 'up' : 'down'} from ${money(yearAgo)} in ${monthLabel(history[0]!.month)}.` : '';
     return {
@@ -322,8 +334,9 @@ const netWorth: AgentTool = {
         assetsByKind: kinds(sheet.assets),
         liabilitiesOwedByKind: kinds(sheet.liabilities),
         trend: history.map((p) => ({ month: p.month, netWorth: money(p.cents) })),
+        ...(change && { recentChange: { since: change.from, total: signedMoney(change.changeCents), biggestAccounts: movers } }),
       },
-      brief: trend ? `${statement} ${trend}` : statement,
+      brief: [statement, trend, moved].filter(Boolean).join(' '),
     };
   },
 };

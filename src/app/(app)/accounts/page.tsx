@@ -9,6 +9,8 @@ import { buttonClass, Card, Empty, Money, PageHeader, Pill } from '@/components/
 import { getDb } from '@/db';
 import type { AccountType } from '@/db/schema';
 import { BalanceSheet } from '@/components/BalanceSheet';
+import { NetWorthChanges } from '@/components/NetWorthChanges';
+import { changeDays, changeSince } from '@/lib/net-worth-change';
 import { NetWorthChart } from '@/components/Charts';
 import { connectionConfirm } from '@/lib/connection-actions';
 import { money, shortDate, timeAgo, todayIso } from '@/lib/format';
@@ -23,7 +25,7 @@ import { DeadAccounts } from '@/components/DeadAccounts';
 import { lastTransactionDates } from '@/server/account-activity';
 import { requireUser } from '@/server/auth';
 import { myFeatures } from '@/server/features';
-import { listAccounts, listConnections, netWorthByMonth } from '@/server/data';
+import { listAccounts, listConnections, netWorthByMonth, netWorthChange } from '@/server/data';
 import { refreshHomeValues } from '@/server/homes';
 import { listMortgages } from '@/server/loans';
 import { plaidConfigured } from '@/server/plaid';
@@ -41,8 +43,9 @@ const GROUPS: { title: string; types: AccountType[]; side: 'assets' | 'liabiliti
   { title: 'Loans', types: ['loan'], side: 'liabilities', color: '#f97316' },
 ];
 
-export default async function AccountsPage() {
+export default async function AccountsPage({ searchParams }: { searchParams: Promise<{ change?: string }> }) {
   await requireUser();
+  const days = changeDays((await searchParams).change);
   const db = await getDb();
   const today = todayIso();
   const [accounts, connections, mortgages, history, importable, features, lastActivity, notDuplicates] = await Promise.all([
@@ -55,6 +58,7 @@ export default async function AccountsPage() {
     lastTransactionDates(db),
     notDuplicateIds(db),
   ]);
+  const change = await netWorthChange(db, accounts, changeSince(today, days), today);
   const statements = features.has('statements');
   const manual = new Set(mortgages.flatMap((m) => (m.home ? [m.accountId, m.home.accountId] : [m.accountId])));
   const visible = accounts.filter((a) => !a.hidden);
@@ -167,6 +171,8 @@ export default async function AccountsPage() {
           <BalanceSheet accounts={accounts} />
         </div>
       </Card>
+
+      <NetWorthChanges change={change} accounts={accounts} days={days} today={today} />
 
       <Card title="Add an account" className="mb-4">
         {configured ? (

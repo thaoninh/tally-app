@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { accounts, agentMessages, categories, holdings, priceHistory, securities, transactions, user } from '@/db/schema';
+import { balanceHistory, accounts, agentMessages, categories, holdings, priceHistory, securities, transactions, user } from '@/db/schema';
 import type { AgentEvent } from '@/lib/agent/events';
 import type { Panel } from '@/lib/agent/panels';
 import { repeatedParagraphs } from '@/lib/agent/said';
@@ -282,6 +282,20 @@ describe('Tally agent', () => {
     expect(latest.text).toBe(`${sentence}\n\nMostly Blue Bottle.`);
     expect(r.text.trim()).toBe(latest.text);
     expect(repeatedParagraphs(latest.text)).toEqual([]);
+  });
+
+  it('says which account made net worth drop, and when (bug #40)', async () => {
+    const { db, card, checking } = await setup();
+    await db.insert(balanceHistory).values([
+      { accountId: checking, date: '2026-11-01', balanceCents: 10_900_000 },
+      { accountId: card, date: '2026-11-01', balanceCents: -120_000 },
+      { accountId: checking, date: '2026-12-02', balanceCents: 900_000 },
+    ]);
+    const r = await ask(db, 'Why did my net worth drop?');
+    expect(r.text).toContain('-$100,000 since Nov 4. Biggest: Checking · Chase -$100,000.00.');
+    const model = scripted(call('net_worth'), say('Checking fell.'));
+    await ask(db, 'Why did my net worth drop?', { model });
+    expect(JSON.stringify(model.turns[1]!.contents.at(-1))).toContain('-$100,000.00 on Dec 2');
   });
 
   it('answers with the built-in reader when Gemini isn’t set up, with Home’s net worth', async () => {

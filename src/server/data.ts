@@ -4,6 +4,7 @@ import type { Db } from '@/db';
 import { applyOverride } from '@/lib/holding-override';
 import { housingCategoryIds, isFixedCost } from '@/lib/fixed-costs';
 import { countedParts } from '@/lib/receipt';
+import { netWorthChangeOf } from '@/lib/net-worth-change';
 import { todayIso } from '@/lib/format';
 import type { TransactionSort } from '@/lib/transaction-views';
 import { manualDeposits } from './income';
@@ -458,6 +459,14 @@ async function recordedTransactions(db: Db, from: string, to: string): Promise<R
       ];
     });
   });
+}
+
+/** What moved net worth since a day, by account (bug #40). `list` is `listAccounts`, so it ends at the net worth shown. */
+export async function netWorthChange(db: Db, list: Pick<AccountRow, 'id' | 'hidden' | 'balanceCents'>[], since: string, today: string) {
+  const history = await db
+    .select({ accountId: balanceHistory.accountId, date: balanceHistory.date, balanceCents: balanceHistory.balanceCents })
+    .from(balanceHistory);
+  return netWorthChangeOf(list, history, since, today);
 }
 
 /** Net worth at the end of each month, from the balances recorded on each refresh. */
